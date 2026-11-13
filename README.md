@@ -144,18 +144,18 @@ El bot escribe únicamente en las columnas A:Q de la siguiente fila disponible, 
 
 ## Autorizar Google Drive (una sola vez, en tu PC)
 
-El script `scripts/autorizar-google-drive.js` usa OAuth 2.0 para tu cuenta personal. Reutiliza `keys/google-drive-oauth.json` (cliente **Aplicación web**) si ya existe; también acepta `GOOGLE_DRIVE_CLIENT_ID` y `GOOGLE_DRIVE_CLIENT_SECRET` en `.env`. No usa ni reemplaza `keys/gcloud-keys.json`, la cuenta de servicio de Sheets.
+El script `scripts/settings/autorizar-google-drive.js` usa OAuth 2.0 para tu cuenta personal. Reutiliza `keys/google-drive-oauth.json` (cliente **Aplicación web**) si ya existe; también acepta `GOOGLE_DRIVE_CLIENT_ID` y `GOOGLE_DRIVE_CLIENT_SECRET` en `.env`. No usa ni reemplaza `keys/gcloud-keys.json`, la cuenta de servicio de Sheets.
 
 En `.env`, configura `GOOGLE_DRIVE_ROOT_FOLDER_ID` con la ID de la carpeta raíz (la parte posterior a `/folders/` en su URL). La redirección predeterminada es `http://localhost:3000/oauth2callback`: regístrala **exactamente** en Google Cloud Console > Google Auth Platform > Clientes > tu cliente web > URI de redireccionamiento autorizados. El token se guarda en `./keys/google-drive-token.json` o en `GOOGLE_DRIVE_TOKEN_PATH` si indicas otra ruta. Estos archivos privados están ignorados por Git.
 
 ```bash
-node scripts/autorizar-google-drive.js
+node scripts/settings/autorizar-google-drive.js
 ```
 
 El script abre el navegador y también muestra el enlace de autorización. Solicita únicamente `drive.file`, guarda el refresh token con permisos restrictivos, verifica OAuth y Drive API con peticiones reales, y comprueba **por separado** la carpeta raíz y si permite agregar archivos. La segunda ejecución reutiliza el token sin abrir el navegador si sigue válido. Para volver a autorizar:
 
 ```bash
-node scripts/autorizar-google-drive.js --force
+node scripts/settings/autorizar-google-drive.js --force
 ```
 
 La autorización puede funcionar aunque la carpeta creada manualmente no sea visible para `drive.file`. En ese caso, el script lo indica y termina con error: [Google limita este alcance a archivos creados o seleccionados para la aplicación](https://developers.google.com/workspace/drive/api/guides/api-specific-auth). Puedes seleccionar la carpeta con Google Picker o crear una raíz administrada por la aplicación; este script no amplía los permisos ni crea archivos.
@@ -163,7 +163,7 @@ La autorización puede funcionar aunque la carpeta creada manualmente no sea vis
 Para crear y configurar una raíz **administrada por la aplicación** en Mi unidad, después de obtener el refresh token ejecuta:
 
 ```bash
-node scripts/configurar-carpeta-drive.js
+node scripts/settings/configurar-carpeta-drive.js
 ```
 
 El script mantiene `drive.file`, busca una raíz existente marcada por la aplicación y solo crea `Global Crops - Respaldos` cuando hace falta. Verifica que puede consultarla y agregar archivos, actualiza únicamente `GOOGLE_DRIVE_ROOT_FOLDER_ID` en `.env` y muestra el ID y enlace. No toca la carpeta manual. Puedes ejecutarlo de nuevo sin crear otra carpeta. Si ya copiaste `.env` a la VPS, vuelve a copiarlo para que el contenedor use el ID nuevo; el refresh token de `keys/` no cambia.
@@ -183,13 +183,6 @@ docker compose run --rm chatbot node scripts/reintentar-respaldos.js
 ```
 
 El registro de Matriz permanece aunque Drive falle. Si cambias la relación de un usuario en `Personas`, el bot volverá a intentar los trabajos pendientes. El token OAuth y el JSON del cliente siguen montados en `./keys` como solo lectura; los access tokens se renuevan en memoria. Las fotos en Drive son privadas y no se cambian sus permisos.
-
-Hay una prueba de integración **opcional** que sube dos imágenes ficticias a `TEST001_USUARIO PRUEBA` y comprueba que repetir el mismo `idRegistro` no duplica archivos. No se ejecuta en `npm test`; úsala solo si deseas crear esos archivos de prueba:
-
-```bash
-npm run build
-node scripts/probar-drive-backup.js --real-upload
-```
 
 ## Aclaración de campos por mensaje
 

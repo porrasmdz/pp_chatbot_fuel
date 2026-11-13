@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findOrCreateRoot, saveRootFolderId, updateEnvContent } from "../scripts/configurar-carpeta-drive.js";
+import { findOrCreateRoot, saveRootFolderId, updateEnvContent } from "../scripts/settings/configurar-carpeta-drive.js";
 
 const folder = (id: string) => ({
   id, name: "Global Crops - Respaldos", mimeType: "application/vnd.google-apps.folder",

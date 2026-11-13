@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { DRIVE_SCOPE, loadToken, sameState, saveToken, tokenToSave, validateRedirectUri } from "../scripts/autorizar-google-drive.js";
+import { DRIVE_SCOPE, loadToken, sameState, saveToken, tokenToSave, validateRedirectUri } from "../scripts/settings/autorizar-google-drive.js";
 
 test("acepta solo el callback OAuth local esperado", () => {
   assert.equal(validateRedirectUri("http://localhost:3000/oauth2callback").pathname, "/oauth2callback");

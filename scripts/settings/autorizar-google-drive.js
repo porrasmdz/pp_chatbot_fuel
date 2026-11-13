@@ -225,7 +225,7 @@ async function verifyAccess(auth, rootFolderId) {
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--help")) {
-    console.log("Uso: node scripts/autorizar-google-drive.js [--force]");
+    console.log("Uso: node scripts/settings/autorizar-google-drive.js [--force]");
     return;
   }
   if (args.some(arg => arg !== "--force")) throw new Error("Argumento desconocido. Usa --force o --help.");

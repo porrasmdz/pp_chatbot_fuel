@@ -1,0 +1,403 @@
+import type { jsPDF } from "jspdf";
+import type { AlertaVisualNormalizada, RepostajeNormalizado } from "./reporte-data-adapter.js";
+import type { ColorAlerta, IconoAlerta } from "./alertas-visual-catalogo.js";
+import type { Tabla } from "./reportes-pdf-service.js";
+
+export type TemaAlertasVisual = {
+  primario: ColorAlerta;
+  secundario: ColorAlerta;
+  linea: ColorAlerta;
+  fuente: string;
+};
+
+export type OpcionesAlertasVisual = {
+  alertas: readonly AlertaVisualNormalizada[];
+  periodo: { inicio: string; fin: string };
+  startY: number;
+  marginX: number;
+  contentWidth: number;
+  enlaceHoja?: string;
+  bottomY?: number;
+  theme?: Partial<TemaAlertasVisual>;
+  onNewPage?: () => number;
+  onTable?: (tabla: Tabla, startY: number, x: number, ancho: number) => ResultadoAlertasVisual;
+};
+
+export type ResultadoAlertasVisual = { endY: number; paginasAgregadas: number };
+
+type LineaVisual = { texto: string; tipo: "descripcion" | "meta" | "dato" | "subtitulo" | "referencia" | "tabla" | "espacio" | "link";
+  alto: number; tamano: number; tabla?: Tabla; valor?: string; url?: string };
+
+const TEMA_PREDETERMINADO: TemaAlertasVisual = {
+  primario: [29, 53, 87], secundario: [100, 116, 139], linea: [210, 220, 229], fuente: "helvetica",
+};
+
+const ETIQUETAS_DETALLE: Record<string, string> = {
+  hora: "Hora", horas: "Horas", recargasAnteriores: "Recargas anteriores",
+  numeroFactura: "Número de factura",
+  valorRecarga: "Valor de recarga", promedioUltimas5: "Promedio de las cinco anteriores",
+  limitePermitido: "Límite permitido", porcentajeExceso: "Exceso porcentual",
+  horaInicioPermitida: "Inicio de jornada permitido", horaFinPermitida: "Fin de jornada permitido",
+  cantidadRepostajes: "Cantidad de repostajes", kilometrajeInicial: "Kilometraje inicial",
+  kilometrajeFinal: "Kilometraje final", kmRecorridos: "Recorrido",
+  limiteMinimo: "Límite mínimo", limiteMaximo: "Límite máximo",
+  periodoEvaluado: "Período evaluado", presupuestoConfigurado: "Presupuesto",
+  presupuesto: "Presupuesto", gastoTotal: "Gasto total", excesoDolares: "Exceso",
+  saldoDisponible: "Saldo disponible", desglosePorPlaca: "Desglose por vehículo",
+  estadoValidador: "Estado del validador", primerRepostaje: "Primer repostaje",
+  ultimoRepostaje: "Último repostaje", umbralPico: "Umbral de pico",
+};
+const CLAVES_DINERO = new Set(["valorRecarga", "promedioUltimas5", "limitePermitido",
+  "presupuestoConfigurado", "presupuesto", "gastoTotal", "excesoDolares", "saldoDisponible", "gasto"]);
+const CLAVES_KM = new Set(["kilometrajeInicial", "kilometrajeFinal", "kmRecorridos",
+  "limiteMinimo", "limiteMaximo", "kilometraje"]);
+
+function etiquetaDetalle(clave: string): string {
+  const conocida = ETIQUETAS_DETALLE[clave];
+  if (conocida) return conocida;
+  const legible = clave.replace(/([a-z\d])([A-Z])/g, "$1 $2").replaceAll("_", " ").trim();
+  return legible ? legible[0].toUpperCase() + legible.slice(1) : clave;
+}
+
+function dinero(valor: number): string {
+  return `$${new Intl.NumberFormat("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(valor)}`;
+}
+
+function fechaVisible(valor: string): string {
+  return valor.replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, "$3/$2/$1");
+}
+
+function horaVisible(valor: string | null | undefined): string {
+  if (!valor) return "";
+  const partes = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(valor);
+  return partes ? `${partes[1].padStart(2, "0")}:${partes[2]}` : valor;
+}
+
+function valorDetalle(clave: string, valor: unknown): string {
+  if (valor === null || valor === undefined) return "No informado";
+  if (typeof valor === "number") {
+    if (CLAVES_DINERO.has(clave)) return dinero(valor);
+    if (CLAVES_KM.has(clave)) return `${new Intl.NumberFormat("es-ES").format(valor)} km`;
+    if (clave === "porcentajeExceso") return `${new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 }).format(valor)} %`;
+    return new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 }).format(valor);
+  }
+  if (Array.isArray(valor)) return valor.map((item) => fechaVisible(String(item))).join(", ");
+  if (typeof valor === "object") {
+    const objeto = valor as Record<string, unknown>;
+    if (typeof objeto.inicio === "string" && typeof objeto.fin === "string") {
+      return `${fechaVisible(objeto.inicio)} a ${fechaVisible(objeto.fin)}`;
+    }
+    if (typeof objeto.fecha === "string") return [fechaVisible(objeto.fecha),
+      typeof objeto.hora === "string" ? horaVisible(objeto.hora) : null].filter(Boolean).join(" · ");
+    return fechaVisible(JSON.stringify(valor));
+  }
+  if (clave.startsWith("hora") && typeof valor === "string") return horaVisible(valor);
+  return fechaVisible(String(valor));
+}
+
+function tablaRepostajes(refs: readonly RepostajeNormalizado[]): Tabla {
+  return {
+    encabezados: ["Fecha y hora", "Placa", "Estación", "Factura", "Valor", "Kilometraje"],
+    filas: refs.map((ref) => [
+      [ref.fecha ? fechaVisible(ref.fecha) : null, horaVisible(ref.hora)].filter(Boolean).join(" "),
+      ref.placa ?? "",
+      ref.estacion ?? "", ref.numeroFactura ?? "",
+      typeof ref.valorRecarga === "number" ? dinero(ref.valorRecarga) : "",
+      typeof ref.kilometraje === "number" ? valorDetalle("kilometraje", ref.kilometraje) : "",
+    ]),
+    mostrarLeyenda: false, indexable: false,
+    paddingCelda: 1, altoMinimoFila: 6,
+    estilo: { tamano: 6.8 }, estiloEncabezado: { tamano: 6.8 },
+  };
+}
+
+function altoFilaTabla(doc: jsPDF, tabla: Tabla, fila: readonly (string | number)[], ancho: number,
+  fuente: string, encabezado: boolean): number {
+  const padding = tabla.paddingCelda ?? 2;
+  const tamano = (encabezado ? tabla.estiloEncabezado?.tamano : tabla.estilo?.tamano) ?? 7.5;
+  doc.setFont(fuente, encabezado ? "bold" : "normal");
+  doc.setFontSize(tamano);
+  const anchoCelda = ancho / tabla.encabezados.length - 2 * padding;
+  const altoLinea = tamano * 25.4 / 72 * 1.4;
+  const altoMinimo = tabla.altoMinimoFila ?? 8;
+  const lineas = Math.max(...fila.map((celda) =>
+    (doc.splitTextToSize(String(celda), anchoCelda) as string[]).length));
+  return Math.max(altoMinimo, lineas * altoLinea + 2 * padding);
+}
+
+function altoTabla(doc: jsPDF, tabla: Tabla, ancho: number, fuente: string): number {
+  return altoFilaTabla(doc, tabla, tabla.encabezados, ancho, fuente, true)
+    + tabla.filas.reduce((total, fila) => total + altoFilaTabla(doc, tabla, fila, ancho, fuente, false), 0);
+}
+
+/** Dibuja incidencias normalizadas sin consultar fuentes de datos ni crear el PDF. */
+export class AlertasVisualPDF {
+  static render(doc: jsPDF, opciones: OpcionesAlertasVisual): ResultadoAlertasVisual {
+    const tema = { ...TEMA_PREDETERMINADO, ...opciones.theme };
+    const bottomY = opciones.bottomY ?? doc.internal.pageSize.getHeight() - 16;
+    if (opciones.contentWidth < 75 || bottomY - opciones.startY < 30) {
+      throw new Error("Área insuficiente para las alertas visuales");
+    }
+    let y = opciones.startY;
+    let paginasAgregadas = 0;
+    const nuevaPagina = () => {
+      y = opciones.onNewPage ? opciones.onNewPage() : (doc.addPage(), opciones.startY);
+      paginasAgregadas++;
+    };
+    AlertasVisualPDF.dibujarPeriodo(doc, opciones.marginX, y, opciones.contentWidth, opciones.periodo, tema);
+    y += 13;
+
+    if (opciones.alertas.length === 0) {
+      if (y + 22 > bottomY) nuevaPagina();
+      doc.setDrawColor(...tema.linea);
+      doc.setLineWidth(0.2);
+      doc.line(opciones.marginX, y, opciones.marginX + opciones.contentWidth, y);
+      doc.setFont(tema.fuente, "normal");
+      doc.setFontSize(10);
+      doc.setTextColor(...tema.secundario);
+      doc.text("Sin incidencias en el período consultado", opciones.marginX + 3, y + 10);
+      return { endY: y + 18, paginasAgregadas };
+    }
+
+    for (const alerta of opciones.alertas) {
+      const lineas = AlertasVisualPDF.prepararLineas(doc, alerta, opciones.contentWidth - 18,
+        tema, opciones.enlaceHoja);
+      const altoTotal = 14 + lineas.reduce((suma, linea) => suma + linea.alto, 0) + 6;
+      const capacidadPagina = bottomY - opciones.startY - 13;
+      if (altoTotal <= capacidadPagina && y + altoTotal > bottomY) nuevaPagina();
+      if (y + 18 > bottomY) nuevaPagina();
+      AlertasVisualPDF.dibujarCabecera(doc, alerta, opciones.marginX, y, opciones.contentWidth, tema, false);
+      y += 14;
+      for (const linea of lineas) {
+        if (y + linea.alto + 3 > bottomY) {
+          nuevaPagina();
+          AlertasVisualPDF.dibujarCabecera(doc, alerta, opciones.marginX, y, opciones.contentWidth, tema, true);
+          y += 14;
+        }
+        if (linea.tipo === "tabla" && linea.tabla) {
+          y += 4;
+          const resultadoTabla = opciones.onTable
+            ? opciones.onTable(linea.tabla, y, opciones.marginX + 15, opciones.contentWidth - 18)
+            : AlertasVisualPDF.dibujarTablaRepostaje(doc, linea.tabla, opciones.marginX + 15,
+              y, opciones.contentWidth - 18, bottomY, tema, () => {
+                nuevaPagina();
+                AlertasVisualPDF.dibujarCabecera(doc, alerta, opciones.marginX, y,
+                  opciones.contentWidth, tema, true);
+                y += 14;
+                return y;
+              });
+          y = resultadoTabla.endY;
+          paginasAgregadas += resultadoTabla.paginasAgregadas;
+          continue;
+        }
+        if (linea.tipo === "espacio") { y += linea.alto; continue; }
+        y += linea.alto;
+        AlertasVisualPDF.dibujarLinea(doc, linea, opciones.marginX + 15, y, tema,
+          opciones.contentWidth - 18);
+      }
+      y += 5;
+      doc.setDrawColor(...tema.linea);
+      doc.setLineWidth(0.18);
+      doc.line(opciones.marginX + 15, y, opciones.marginX + opciones.contentWidth, y);
+      y += 2;
+    }
+    return { endY: Math.min(y, bottomY), paginasAgregadas };
+  }
+
+  private static dibujarPeriodo(doc: jsPDF, x: number, y: number, ancho: number,
+    periodo: OpcionesAlertasVisual["periodo"], tema: TemaAlertasVisual): void {
+    doc.setFont(tema.fuente, "bold");
+    doc.setFontSize(9);
+    doc.setTextColor(...tema.primario);
+    doc.text(`INCIDENCIAS · ${fechaVisible(periodo.inicio)} A ${fechaVisible(periodo.fin)}`, x, y + 5);
+    doc.setDrawColor(...tema.linea);
+    doc.setLineWidth(0.18);
+    doc.line(x, y + 8, x + ancho, y + 8);
+  }
+
+  private static prepararLineas(doc: jsPDF, alerta: AlertaVisualNormalizada,
+    ancho: number, tema: TemaAlertasVisual, enlaceGeneral?: string): LineaVisual[] {
+    const lineas: LineaVisual[] = [];
+    const agregar = (texto: string, tipo: LineaVisual["tipo"], tamano = 8.5, alto = 4.5) => {
+      if (tipo === "subtitulo") lineas.push({ texto: "", tipo: "espacio", alto: 1.5, tamano: 0 });
+      doc.setFont(tema.fuente, tipo === "subtitulo" ? "bold" : "normal");
+      doc.setFontSize(tamano);
+      for (const fragmento of doc.splitTextToSize(texto, ancho) as string[]) {
+        lineas.push({ texto: fragmento, tipo, alto, tamano });
+      }
+    };
+    const agregarDato = (etiqueta: string, valor: string) => {
+      doc.setFont(tema.fuente, "normal");
+      doc.setFontSize(8.5);
+      const anchoEtiqueta = ancho * 0.55;
+      const etiquetas = doc.splitTextToSize(etiqueta, anchoEtiqueta - 3) as string[];
+      const valores = doc.splitTextToSize(valor, ancho - anchoEtiqueta) as string[];
+      for (let i = 0; i < Math.max(etiquetas.length, valores.length); i++) {
+        lineas.push({ texto: etiquetas[i] ?? "", valor: valores[i] ?? "", tipo: "dato",
+          alto: 4.5, tamano: 8.5 });
+      }
+    };
+    if (alerta.descripcion.trim()) agregar(fechaVisible(alerta.descripcion), "descripcion", 9, 5);
+    const contexto = [alerta.fecha ? fechaVisible(alerta.fecha) : null,
+      horaVisible(alerta.hora), alerta.placa, alerta.empleado].filter(Boolean).join("  ·  ");
+    if (contexto) agregar(contexto, "meta");
+    if (!alerta.fecha && alerta.alcance === "GLOBAL") agregar("Alcance: global", "meta");
+    const primero = alerta.repostajes[0];
+    if (alerta.repostajes.length === 1 && primero) {
+      agregar("REPOSTAJE VINCULADO", "subtitulo", 7.5, 5.5);
+      const tabla = tablaRepostajes([primero]);
+      lineas.push({ texto: "", tipo: "tabla", alto: altoTabla(doc, tabla, ancho, tema.fuente) + 4,
+        tamano: 7.5, tabla });
+    }
+    if (alerta.repostajes.length > 1) {
+      agregar(`REPOSTAJES INVOLUCRADOS (${alerta.repostajes.length})`, "subtitulo", 7.5, 5.5);
+      const refs = [...alerta.repostajes].sort((a, b) =>
+        String(a.fecha ?? "").localeCompare(String(b.fecha ?? ""))
+        || String(a.hora ?? "").localeCompare(String(b.hora ?? "")));
+      const tabla = tablaRepostajes(refs);
+      lineas.push({ texto: "", tipo: "tabla", alto: altoTabla(doc, tabla, ancho, tema.fuente) + 4,
+        tamano: 6.8, tabla });
+    }
+    if (alerta.tipo === "PICO_RECARGA" && alerta.repostajesAnteriores?.length) {
+      agregar("CINCO REPOSTAJES ANTERIORES", "subtitulo", 7.5, 5.5);
+      const refs = [...alerta.repostajesAnteriores].sort((a, b) =>
+        String(a.fecha ?? "").localeCompare(String(b.fecha ?? ""))
+        || String(a.hora ?? "").localeCompare(String(b.hora ?? "")));
+      const tabla = tablaRepostajes(refs);
+      lineas.push({ texto: "", tipo: "tabla", alto: altoTabla(doc, tabla, ancho, tema.fuente) + 4,
+        tamano: 6.8, tabla });
+    }
+    const detalles = Object.entries(alerta.detalles).filter(([clave]) =>
+      !(clave === "referenciasRegistros" && alerta.repostajes.length > 0)
+      && !["repostajesAnteriores", "enlaceHoja", "urlHoja"].includes(clave)
+      && !(alerta.tipo === "KILOMETRAJE_EXCEDIDO"
+        && (clave === "limiteMinimo" || clave === "limiteMaximo")));
+    if (detalles.length) agregar("DATOS DE RESPALDO", "subtitulo", 7.5, 5.5);
+    for (const [clave, valor] of detalles) {
+      if (clave === "desglosePorPlaca" && valor && typeof valor === "object" && !Array.isArray(valor)) {
+        agregarDato("Desglose por vehículo", "");
+        for (const [placa, item] of Object.entries(valor)) {
+          if (item && typeof item === "object") {
+            const registro = item as Record<string, unknown>;
+            const partes = [typeof registro.gasto === "number" ? dinero(registro.gasto) : null,
+              registro.cantidadRepostajes !== undefined ? `${registro.cantidadRepostajes} repostajes` : null]
+              .filter(Boolean).join(" · ");
+            agregarDato(placa, partes || JSON.stringify(item));
+          } else agregarDato(placa, String(item));
+        }
+      } else agregarDato(etiquetaDetalle(clave), valorDetalle(clave, valor));
+    }
+    if (alerta.origen) {
+      agregar("FUENTE", "subtitulo", 7.5, 5.5);
+      agregar(`Hoja de Excel - ${alerta.origen}`, "meta", 7.5, 4.5);
+      const enlace = alerta.enlaceHoja || enlaceGeneral;
+      if (enlace && /^https?:\/\//i.test(enlace)) lineas.push({
+        texto: "Abrir archivo de Excel", tipo: "link", alto: 4.5, tamano: 7.5, url: enlace,
+      });
+    }
+    return lineas;
+  }
+
+  private static dibujarCabecera(doc: jsPDF, alerta: AlertaVisualNormalizada,
+    x: number, y: number, ancho: number, tema: TemaAlertasVisual, continuacion: boolean): void {
+    doc.setFillColor(...alerta.color);
+    doc.rect(x, y, 1.2, 11, "F");
+    AlertasVisualPDF.dibujarIcono(doc, alerta.icono, x + 6, y + 5.3, alerta.color);
+    doc.setFont(tema.fuente, "bold");
+    doc.setFontSize(10.5);
+    doc.setTextColor(...tema.primario);
+    doc.text(`${alerta.titulo}${continuacion ? " (continuación)" : ""}`, x + 15, y + 6.5);
+  }
+
+  private static dibujarLinea(doc: jsPDF, linea: LineaVisual,
+    x: number, y: number, tema: TemaAlertasVisual, ancho: number): void {
+    doc.setFont(tema.fuente, linea.tipo === "subtitulo" ? "bold" : "normal");
+    doc.setFontSize(linea.tamano);
+    doc.setTextColor(...(linea.tipo === "subtitulo" ? tema.primario
+      : linea.tipo === "link" ? [45, 102, 158] as ColorAlerta : tema.secundario));
+    doc.text(linea.texto, x + (linea.tipo === "referencia" ? 2 : 0), y);
+    if (linea.url) doc.link(x, y - 3, doc.getTextWidth(linea.texto), 4, { url: linea.url });
+    if (linea.tipo === "dato" && linea.valor) doc.text(linea.valor, x + ancho * 0.55, y);
+  }
+
+  private static dibujarTablaRepostaje(doc: jsPDF, tabla: Tabla, x: number, y: number,
+    ancho: number, bottomY: number, tema: TemaAlertasVisual,
+    nuevaPagina: () => number): ResultadoAlertasVisual {
+    const anchoCelda = ancho / tabla.encabezados.length;
+    const padding = tabla.paddingCelda ?? 2;
+    const tamano = tabla.estilo?.tamano ?? 7.5;
+    const altoLinea = tamano * 25.4 / 72 * 1.4;
+    const filas = [tabla.encabezados, ...tabla.filas.map((fila) => fila.map(String))];
+    let yFila = y;
+    const dibujar = (fila: string[], encabezado: boolean) => {
+      const altoFila = altoFilaTabla(doc, tabla, fila, ancho, tema.fuente, encabezado);
+      doc.setFont(tema.fuente, encabezado ? "bold" : "normal");
+      doc.setFontSize(tamano);
+      for (const [indiceCelda, celda] of fila.entries()) {
+        const xCelda = x + indiceCelda * anchoCelda;
+        doc.setFillColor(...(encabezado ? [232, 239, 247] as ColorAlerta
+          : [255, 255, 255] as ColorAlerta));
+        doc.setDrawColor(...tema.linea);
+        doc.setLineWidth(0.15);
+        doc.rect(xCelda, yFila, anchoCelda, altoFila, "FD");
+        doc.setTextColor(...tema.secundario);
+        const lineas = doc.splitTextToSize(celda, anchoCelda - 2 * padding) as string[];
+        for (const [indice, texto] of lineas.entries()) doc.text(texto, xCelda + padding,
+          yFila + padding + (indice + 1) * altoLinea);
+      }
+      yFila += altoFila;
+    };
+    for (const [indiceFila, fila] of filas.entries()) {
+      const encabezado = indiceFila === 0;
+      const altoFila = altoFilaTabla(doc, tabla, fila, ancho, tema.fuente, encabezado);
+      if (!encabezado && yFila + altoFila > bottomY) {
+        yFila = nuevaPagina();
+        dibujar(tabla.encabezados, true);
+      }
+      dibujar(fila, encabezado);
+    }
+    return { endY: yFila, paginasAgregadas: 0 };
+  }
+
+  private static dibujarIcono(doc: jsPDF, icono: IconoAlerta, x: number, y: number,
+    color: ColorAlerta): void {
+    doc.setDrawColor(...color);
+    doc.setFillColor(...color);
+    doc.setLineWidth(0.45);
+    if (icono === "calendario") {
+      doc.rect(x - 3.5, y - 3, 7, 6.5);
+      doc.line(x - 3.5, y - 1.2, x + 3.5, y - 1.2);
+      doc.line(x - 1.8, y - 3.8, x - 1.8, y - 2.2);
+      doc.line(x + 1.8, y - 3.8, x + 1.8, y - 2.2);
+      doc.circle(x - 1.4, y + 0.6, 0.35, "F");
+      doc.circle(x + 1.2, y + 0.6, 0.35, "F");
+    } else if (icono === "reloj") {
+      doc.circle(x, y, 3.5);
+      doc.line(x, y, x, y - 2.1);
+      doc.line(x, y, x + 1.8, y + 0.8);
+    } else if (icono === "repeticion") {
+      doc.line(x - 3.2, y - 1.7, x + 2.3, y - 1.7);
+      doc.line(x + 2.3, y - 1.7, x + 1.2, y - 2.7);
+      doc.line(x + 2.3, y - 1.7, x + 1.2, y - 0.7);
+      doc.line(x + 3.2, y + 1.7, x - 2.3, y + 1.7);
+      doc.line(x - 2.3, y + 1.7, x - 1.2, y + 0.7);
+      doc.line(x - 2.3, y + 1.7, x - 1.2, y + 2.7);
+    } else if (icono === "tendencia") {
+      doc.line(x - 3.2, y + 2.8, x - 1, y + 0.9);
+      doc.line(x - 1, y + 0.9, x + 0.5, y + 1.4);
+      doc.line(x + 0.5, y + 1.4, x + 3.1, y - 2.4);
+      doc.line(x + 3.1, y - 2.4, x + 1.3, y - 2.1);
+      doc.line(x + 3.1, y - 2.4, x + 3, y - 0.6);
+    } else if (icono === "velocimetro") {
+      doc.circle(x, y, 3.5);
+      doc.circle(x, y, 0.55, "F");
+      doc.line(x, y, x + 2.4, y - 2);
+      doc.line(x - 2.5, y + 1.8, x - 1.8, y + 1.3);
+    } else {
+      doc.rect(x - 3.1, y - 3.4, 6.2, 6.8);
+      doc.line(x - 1.8, y - 1.6, x + 1.8, y - 1.6);
+      doc.line(x - 1.8, y, x + 1.8, y);
+      doc.line(x - 1.8, y + 1.6, x + 0.8, y + 1.6);
+    }
+  }
+}

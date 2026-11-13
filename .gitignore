@@ -1,7 +1,9 @@
 node_modules/
 dist/
+output
 .env
 .env.*
+tmp
 !.env.example
 auth_info_baileys/
 rate_limits.json

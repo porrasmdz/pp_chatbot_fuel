@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import { currentMonthPeriod } from "../dist/alertas-rules.js";
-import { AlertasService } from "../dist/alertas-service.js";
+import { currentMonthPeriod } from "../../dist/alertas-rules.js";
+import { AlertasService } from "../../dist/alertas-service.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 

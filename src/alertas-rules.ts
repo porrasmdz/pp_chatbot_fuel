@@ -25,6 +25,7 @@ export type Alerta = {
   descripcion: string;
   origen: "Calendario" | "Indicadores" | "PROMEDIOS_REPOSTAJE" | "Matriz";
   repostajes?: RepostajeRef[];
+  repostajesAnteriores?: RepostajeRef[];
   detalles: Record<string, unknown>;
 };
 
@@ -641,12 +642,20 @@ function traceAlerts(base: Alerta[], records: Registro[], params: Parametros, pe
       if (candidates.length > 1) { errors.push(reconciliationError(alert, "Pico ambiguo: varios repostajes comparten placa, fecha y hora")); continue; }
       const record = candidates[0];
       const ref = reference(record, alert);
+      const historicos = sortRecords(records.filter(item => item.placa === record.placa
+        && item.hora !== null && item.valor !== null));
+      const posicion = historicos.findIndex(item => item.fila === record.fila);
+      const anteriores = posicion < 0 ? [] : historicos.slice(Math.max(0, posicion - 5), posicion);
+      if (anteriores.length < 5) {
+        errors.push(reconciliationError(alert, "No se encontraron los cinco repostajes anteriores en Matriz"));
+      }
       const average = typeof alert.detalles.promedioUltimas5 === "number" ? alert.detalles.promedioUltimas5 : null;
       const limit = typeof alert.detalles.limitePermitido === "number" ? alert.detalles.limitePermitido : null;
       const computed = alert.origen === "Calendario" ? recalculatedPeaks(records, alert.fecha, alert.fecha, alert.fecha, params.umbralPico, people).alerts.find(peak => peak.id.endsWith(`_FILA_${record.fila}`)) : null;
       const finalAverage = average ?? (typeof computed?.detalles.promedioUltimas5 === "number" ? computed.detalles.promedioUltimas5 : null);
       const finalLimit = limit ?? (typeof computed?.detalles.limitePermitido === "number" ? computed.detalles.limitePermitido : null);
-      traced.push({ ...alert, id: `${ref.idRegistro}_PICO_RECARGA`, alcance: "REPOSTAJE", hora: record.hora, empleado: name, repostajes: [ref],
+      traced.push({ ...alert, id: `${ref.idRegistro}_PICO_RECARGA`, alcance: "REPOSTAJE", hora: record.hora, empleado: name,
+        repostajes: [ref], repostajesAnteriores: anteriores.map(item => reference(item, alert)),
         detalles: { ...alert.detalles, hora: record.hora, valorRecarga: record.valor, promedioUltimas5: finalAverage,
           limitePermitido: finalLimit, porcentajeExceso: record.valor !== null && finalLimit !== null && finalLimit > 0 ? (record.valor / finalLimit - 1) * 100 : null,
           numeroFactura: record.numeroFactura,

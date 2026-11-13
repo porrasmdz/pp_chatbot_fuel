@@ -138,12 +138,12 @@ export async function findOrCreateRoot(drive, configuredId) {
 }
 
 async function main() {
-  if (process.argv.length !== 2) throw new Error("Uso: node scripts/configurar-carpeta-drive.js");
+  if (process.argv.length !== 2) throw new Error("Uso: node scripts/settings/configurar-carpeta-drive.js");
   if (existsSync(".env")) process.loadEnvFile(".env");
   const config = await loadOAuthClient(process.env);
   const tokenPath = resolve(process.env.GOOGLE_DRIVE_TOKEN_PATH?.trim() || DEFAULT_TOKEN_PATH);
   const token = await loadToken(tokenPath, config.clientId);
-  if (!token) throw new Error("Falta el refresh token. Ejecuta primero node scripts/autorizar-google-drive.js.");
+  if (!token) throw new Error("Falta el refresh token. Ejecuta primero node scripts/settings/autorizar-google-drive.js.");
   if (token.scope && !token.scope.split(/\s+/).includes(DRIVE_SCOPE)) {
     throw new Error("El token guardado no incluye drive.file. No se solicitarán permisos adicionales.");
   }

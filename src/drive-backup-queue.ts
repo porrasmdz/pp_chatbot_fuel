@@ -22,6 +22,12 @@ export type BackupJob = {
 };
 
 export type StagedBackup = { job: BackupJob; factura: BackupPhoto; kilometraje: BackupPhoto };
+export type BackupQueueEvent =
+  | { type: "start"; idRegistro: string; intento: number }
+  | { type: "complete"; idRegistro: string; factura: boolean; kilometraje: boolean }
+  | { type: "retry" | "blocked"; idRegistro: string; intento: number;
+      factura: boolean | null; kilometraje: boolean | null; error: string; nextAttemptAt?: number;
+      reintentosAgotados?: boolean };
 type StageInput = Omit<BackupJob, "status" | "attempts" | "nextAttemptAt" | "facturaMime" | "kilometrajeMime"> & {
   factura: BackupPhoto; kilometraje: BackupPhoto;
 };
@@ -55,7 +61,16 @@ export class DriveBackupQueue {
   private readonly completeDir: string;
   private readonly active = new Set<string>();
 
-  constructor(dataDir: string) {
+  readonly maxRetries: number;
+
+  constructor(dataDir: string, maxRetries?: number) {
+    const configured = maxRetries ?? (process.env.GOOGLE_DRIVE_MAX_RETRIES === undefined
+      || process.env.GOOGLE_DRIVE_MAX_RETRIES.trim() === "" ? 5
+      : Number(process.env.GOOGLE_DRIVE_MAX_RETRIES));
+    if (!Number.isSafeInteger(configured) || configured < 0) {
+      throw new Error("GOOGLE_DRIVE_MAX_RETRIES debe ser un entero mayor o igual a 0");
+    }
+    this.maxRetries = configured;
     this.pendingDir = join(dataDir, "drive_backups", "pending");
     this.completeDir = join(dataDir, "drive_backups", "complete");
   }
@@ -137,21 +152,34 @@ export class DriveBackupQueue {
       const path = join(this.pendingDir, entry.name, "job.json");
       const job = JSON.parse(await readFile(path, "utf8")) as BackupJob;
       if (job.status !== "BLOCKED") continue;
-      await atomicJson(path, { ...job, status: "READY", nextAttemptAt: 0, lastError: undefined });
+      await atomicJson(path, { ...job, status: "READY", attempts: 0,
+        nextAttemptAt: 0, lastError: undefined });
       count++;
     }
     return count;
   }
 
-  async runDue(worker: (input: StagedBackup) => Promise<BackupResult>, now = Date.now()): Promise<number> {
+  async runDue(worker: (input: StagedBackup) => Promise<BackupResult>, now = Date.now(),
+    onEvent?: (event: BackupQueueEvent) => void): Promise<number> {
     let processed = 0;
     for (const entry of await readdir(this.pendingDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith(".tmp-") || this.active.has(entry.name)) continue;
       const path = join(this.pendingDir, entry.name);
       const job = JSON.parse(await readFile(join(path, "job.json"), "utf8")) as BackupJob;
       if (job.status !== "READY" || job.nextAttemptAt > now) continue;
+      if (job.attempts > this.maxRetries) {
+        await atomicJson(join(path, "job.json"), { ...job, status: "BLOCKED", nextAttemptAt: 0,
+          lastError: job.lastError || "Se agotaron los reintentos automáticos" });
+        onEvent?.({ type: "blocked", idRegistro: job.idRegistro, intento: job.attempts,
+          factura: null, kilometraje: null,
+          error: job.lastError || "Se agotaron los reintentos automáticos",
+          reintentosAgotados: true });
+        processed++;
+        continue;
+      }
       this.active.add(entry.name);
       try {
+        onEvent?.({ type: "start", idRegistro: job.idRegistro, intento: job.attempts + 1 });
         const input: StagedBackup = { job,
           factura: { buffer: await readFile(join(path, "factura.bin")), mimeType: job.facturaMime },
           kilometraje: { buffer: await readFile(join(path, "kilometraje.bin")), mimeType: job.kilometrajeMime },
@@ -166,11 +194,22 @@ export class DriveBackupQueue {
         if (result.estado === "COMPLETO" && result.exito) {
           await atomicJson(this.receiptPath(job.idRegistro), { idRegistro: job.idRegistro, archivos: result.archivos, completedAt: new Date().toISOString() });
           await rm(path, { recursive: true, force: true });
+          onEvent?.({ type: "complete", idRegistro: job.idRegistro,
+            factura: true, kilometraje: true });
         } else {
           const attempts = job.attempts + 1;
-          await atomicJson(join(path, "job.json"), { ...job, attempts, status: result.reintentar === false ? "BLOCKED" : "READY",
-            nextAttemptAt: now + Math.min(60 * 60_000, 5_000 * 2 ** Math.min(attempts - 1, 10)),
+          const reintentosAgotados = result.reintentar !== false && attempts > this.maxRetries;
+          const blocked = result.reintentar === false || reintentosAgotados;
+          const nextAttemptAt = now + Math.min(60 * 60_000, 5_000 * 2 ** Math.min(attempts - 1, 10));
+          await atomicJson(join(path, "job.json"), { ...job, attempts, status: blocked ? "BLOCKED" : "READY",
+            nextAttemptAt: blocked ? 0 : nextAttemptAt,
             lastError: result.error || result.estado });
+          onEvent?.({ type: blocked ? "blocked" : "retry",
+            idRegistro: job.idRegistro, intento: attempts,
+            factura: Boolean(result.archivos.factura), kilometraje: Boolean(result.archivos.kilometraje),
+            error: result.error || result.estado,
+            nextAttemptAt: blocked ? undefined : nextAttemptAt,
+            reintentosAgotados });
         }
         processed++;
       } finally { this.active.delete(entry.name); }

@@ -51,6 +51,51 @@ test("ordena incidencias rojas, amarillas y luego las demás sin mutar la entrad
   assert.deepEqual(datos.alertas.map(alerta => alerta.id), ordenOriginal);
 });
 
+test("agrupa todos los repostajes de viernes en una alerta visual y una tabla", () => {
+  const datos = adaptarDatosReporte(resultadoAlertasNoviembre2026);
+  const originales = structuredClone(datos.alertas);
+  const titulos: string[] = [];
+  const tablas: Array<{ encabezados: string[]; filas: (string | number)[][];
+    indexable?: boolean; mostrarLeyenda?: boolean }> = [];
+  const doc = new jsPDF({ unit: "mm", format: "a4" });
+  AlertasVisualPDF.render(doc, { alertas: datos.alertas, periodo: datos.periodo,
+    startY: 20, marginX: 16, contentWidth: 178, bottomY: 280,
+    onAlertTitle: titulo => { titulos.push(titulo); return `${titulos.length}. ${titulo}`; },
+    onTable: (tabla, startY) => {
+      tablas.push(tabla);
+      return { endY: startY + 7 * (tabla.filas.length + 1), paginasAgregadas: 0 };
+    } });
+  assert.equal(titulos.filter(titulo => titulo === "Repostaje en viernes").length, 1);
+  const viernes = tablas.find(tabla => tabla.encabezados[1] === "Placa / empleado");
+  assert.ok(viernes);
+  assert.equal(viernes.filas.length, 3);
+  assert.deepEqual(viernes.filas.map(fila => fila[0]),
+    ["06/11/2026 10:00", "13/11/2026 12:00", "20/11/2026 19:00"]);
+  assert.ok(viernes.filas.every(fila => String(fila[1]).includes("USER PRUEBA")));
+  assert.equal(viernes.indexable, false);
+  assert.equal(viernes.mostrarLeyenda, false);
+  assert.deepEqual(datos.alertas, originales);
+});
+
+test("pagina un grupo extenso de viernes sin perder repostajes", () => {
+  const base = adaptarDatosReporte(resultadoAlertasNoviembre2026).alertas
+    .find(alerta => alerta.tipo === "REPOSTAJE_VIERNES")!;
+  const alertas = Array.from({ length: 36 }, (_, indice) => ({ ...base,
+    id: `viernes-${indice}`, repostajes: [{ ...base.repostajes[0],
+      idRegistro: `viernes-${indice}`, hora: `${String(indice % 24).padStart(2, "0")}:00`,
+      numeroFactura: `FACT-VIERNES-${indice}` }] }));
+  const titulos: string[] = [];
+  const doc = new jsPDF({ unit: "mm", format: "a4" });
+  const resultado = AlertasVisualPDF.render(doc, { alertas,
+    periodo: { inicio: "2026-11-01", fin: "2026-11-30" },
+    startY: 20, marginX: 16, contentWidth: 178, bottomY: 280,
+    onAlertTitle: titulo => { titulos.push(titulo); return titulo; } });
+  assert.deepEqual(titulos, ["Repostaje en viernes"]);
+  assert.ok(resultado.paginasAgregadas >= 1);
+  const pdf = doc.output();
+  for (let indice = 0; indice < 36; indice++) assert.ok(pdf.includes(`FACT-VIERNES-${indice}`));
+});
+
 test("el respaldo y el desglose usan tablas compactas al ancho del bloque", () => {
   const presupuesto = adaptarDatosReporte(resultadoAlertasNoviembre2026).alertas
     .find((alerta) => alerta.tipo === "PRESUPUESTO_EXCEDIDO");
@@ -90,7 +135,8 @@ test("muestra estado vacío y tolera campos opcionales ausentes", () => {
 });
 
 test("muchas alertas continúan en páginas nuevas sin perder descripciones", () => {
-  const base = adaptarDatosReporte(resultadoAlertasNoviembre2026).alertas[0];
+  const base = adaptarDatosReporte(resultadoAlertasNoviembre2026).alertas
+    .find(alerta => alerta.tipo === "FUERA_DE_JORNADA")!;
   const alertas = Array.from({ length: 35 }, (_, indice) => ({ ...base,
     id: `alerta-${indice + 1}`, descripcion: `Incidencia de prueba número ${indice + 1}` }));
   const doc = new jsPDF({ unit: "mm", format: "a4" });

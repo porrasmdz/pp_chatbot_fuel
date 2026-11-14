@@ -156,7 +156,10 @@ test("rechaza fallos de consulta y resultados incompletos antes de crear PDF", a
     incompleto.erroresLectura = [{ hoja: "Matriz", fila: 4, motivo: "Dato inválido" }];
     await assert.rejects(generarReporteIncidencias({ ...opciones,
       dependencias: { obtenerAlertas: async () => incompleto } }),
-    /No fue posible obtener información confiable/);
+    (error: unknown) => error instanceof Error
+      && /No fue posible obtener información confiable/.test(error.message)
+      && error.cause instanceof Error
+      && /Matriz, fila 4: Dato inválido/.test(error.cause.message));
     await assert.rejects(readFile(ruta), /ENOENT/);
   } finally {
     await rm(carpeta, { recursive: true, force: true });

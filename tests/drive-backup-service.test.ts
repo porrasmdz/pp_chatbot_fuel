@@ -56,6 +56,7 @@ const input = (idRegistro = "GSH1234_2026-11-13_12-00-00_abc123") => ({
 
 test("normaliza carpeta, fecha y convierte PNG a JPEG real", async () => {
   assert.equal(safeFolderName("gsh 1234", "Andrés / Porras"), "GSH1234_ANDRES PORRAS");
+  assert.equal(safeFolderName("TEST-001", "USUARIO_DESCONOCIDO"), "TEST-001_USUARIO_DESCONOCIDO");
   assert.equal(filePrefix("2026-11-13", "12:00:00"), "2026-11-13_12-00-00");
   assert.throws(() => filePrefix("2026-02-30", "12:00:00"), /inválida/);
   const jpeg = picture();
@@ -68,11 +69,16 @@ test("normaliza carpeta, fecha y convierte PNG a JPEG real", async () => {
 test("crea una carpeta y exactamente dos archivos, luego los reutiliza", async () => {
   const drive = fakeDrive();
   const service = new DriveBackupService(drive.api as any, "root-1", async () => {});
-  const first = await service.respaldarRepostaje(input());
+  const avances: string[] = [];
+  const first = await service.respaldarRepostaje(input(), event => {
+    if (event.etapa === "foto") avances.push(`${event.rol}:${event.estado}:${event.completadas}`);
+  });
   assert.equal(first.estado, "COMPLETO");
   assert.equal(first.carpeta?.nombre, "GSH1234_ANDRES PORRAS");
   assert.equal(first.archivos.factura?.nombre, "2026-11-13_12-00-00_factura.jpg");
   assert.equal(first.archivos.kilometraje?.nombre, "2026-11-13_12-00-00_kilometraje.jpg");
+  assert.deepEqual(avances, ["factura:iniciando:0", "factura:subida:1",
+    "kilometraje:iniciando:1", "kilometraje:subida:2"]);
   const second = await service.respaldarRepostaje(input());
   assert.equal(second.estado, "COMPLETO");
   assert.equal(second.archivos.factura?.id, first.archivos.factura?.id);

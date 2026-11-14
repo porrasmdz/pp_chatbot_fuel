@@ -24,6 +24,11 @@ export type BackupResult = {
   error?: string;
   reintentar?: boolean;
 };
+export type BackupProgress =
+  | { etapa: "carpeta"; estado: "iniciando" | "verificada" }
+  | { etapa: "foto"; rol: "factura" | "kilometraje";
+      estado: "iniciando" | "subida" | "existente" | "fallida"; completadas: number;
+      error?: string };
 
 const FOLDER_MIME = "application/vnd.google-apps.folder";
 const RECORD_PROPERTY = "globalCropsRecordId";
@@ -32,7 +37,7 @@ type PhotoRole = "factura" | "kilometraje";
 
 export function safeFolderName(placa: string, empleado: string): string {
   const normalizedPlate = placa.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9-]/g, "");
-  const normalizedName = empleado.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9 -]/g, " ").replace(/\s+/g, " ").trim();
+  const normalizedName = empleado.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9_ -]/g, " ").replace(/\s+/g, " ").trim();
   if (!normalizedPlate || !normalizedName) throw new Error("Placa o empleado inválido para la carpeta de Drive");
   return `${normalizedPlate}_${normalizedName}`;
 }
@@ -185,15 +190,18 @@ export class DriveBackupService {
     return fileResult(verified.data);
   }
 
-  async respaldarRepostaje(input: BackupInput): Promise<BackupResult> {
+  async respaldarRepostaje(input: BackupInput,
+    onProgress?: (event: BackupProgress) => void): Promise<BackupResult> {
     if (!input.idRegistro || input.idRegistro.length > 120) throw new Error("idRegistro inválido");
     const name = safeFolderName(input.placa, input.empleado);
     const base = filePrefix(input.fecha, input.hora);
     const result: BackupResult = { exito: false, estado: "FALLIDO", idRegistro: input.idRegistro,
       carpeta: null, archivos: { factura: null, kilometraje: null } };
     try {
+      onProgress?.({ etapa: "carpeta", estado: "iniciando" });
       const folder = await this.ensureFolder(name);
       result.carpeta = { id: folder.id!, nombre: name };
+      onProgress?.({ etapa: "carpeta", estado: "verificada" });
       const facturaExisting = await this.existingPhoto(folder.id!, input.idRegistro, "factura");
       const kilometrajeExisting = await this.existingPhoto(folder.id!, input.idRegistro, "kilometraje");
       const prior = facturaExisting ?? kilometrajeExisting;
@@ -201,12 +209,19 @@ export class DriveBackupService {
       let failedTemporary = false;
       let failedPermanent = false;
       for (const role of ["factura", "kilometraje"] as const) {
+        onProgress?.({ etapa: "foto", rol: role, estado: "iniciando",
+          completadas: Number(Boolean(result.archivos.factura)) + Number(Boolean(result.archivos.kilometraje)) });
         try {
           const existing = role === "factura" ? facturaExisting : kilometrajeExisting;
           const bytes = existing ? null : await jpegBytes(input[role]);
           result.archivos[role] = existing ? fileResult(existing) : await this.upload(folder.id!, input.idRegistro, role, `${prefix}_${role}.jpg`, bytes!);
+          onProgress?.({ etapa: "foto", rol: role, estado: existing ? "existente" : "subida",
+            completadas: Number(Boolean(result.archivos.factura)) + Number(Boolean(result.archivos.kilometraje)) });
         } catch (error) {
           result.error = error instanceof Error ? error.message : "Error desconocido de Drive";
+          onProgress?.({ etapa: "foto", rol: role, estado: "fallida",
+            completadas: Number(Boolean(result.archivos.factura)) + Number(Boolean(result.archivos.kilometraje)),
+            error: result.error });
           if (retryable(error)) failedTemporary = true;
           else failedPermanent = true;
         }

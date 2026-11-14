@@ -106,7 +106,10 @@ function validarConsulta(resultado, periodo) {
     throw new Error("La respuesta de alertas está incompleta o corresponde a otro período");
   }
   if (resultado.erroresLectura.length || resultado.erroresConciliacion.length) {
-    throw new Error("La consulta contiene errores de lectura o conciliación");
+    const fallos = [...resultado.erroresLectura, ...resultado.erroresConciliacion];
+    const detalle = fallos.slice(0, 2).map(error =>
+      `${error.hoja ?? error.origen ?? "Datos"}${error.fila ? `, fila ${error.fila}` : ""}: ${error.motivo ?? "error sin detalle"}`).join("; ");
+    throw new Error(`La consulta contiene ${resultado.erroresLectura.length} error(es) de lectura y ${resultado.erroresConciliacion.length} de conciliación. ${detalle}`);
   }
   if (resultado.alertas.some((alerta) => alerta.fecha !== null
     && (!fechaValida(alerta.fecha) || alerta.fecha < periodo.inicio || alerta.fecha > periodo.fin))) {
@@ -246,6 +249,10 @@ export async function ejecutarCLI(tipoReporte, argumentos = process.argv.slice(2
   } catch (error) {
     const mensaje = error instanceof Error ? error.message : "Error desconocido";
     console.error(`[ERROR] ${mensaje}`);
+    if (error instanceof Error && error.cause) {
+      const causa = error.cause instanceof Error ? error.cause.message : String(error.cause);
+      console.error(`[ERROR] Causa: ${causa.replace(/\s+/g, " ").slice(0, 500)}`);
+    }
     process.exitCode = 1;
   }
 }

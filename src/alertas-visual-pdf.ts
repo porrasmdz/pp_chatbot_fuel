@@ -28,6 +28,8 @@ export type ResultadoAlertasVisual = { endY: number; paginasAgregadas: number };
 
 type LineaVisual = { texto: string; tipo: "descripcion" | "meta" | "dato" | "subtitulo" | "referencia" | "tabla" | "espacio" | "link";
   alto: number; tamano: number; tabla?: Tabla; valor?: string; url?: string };
+type AlertaPresentacion = AlertaVisualNormalizada & {
+  viernesAgrupados?: boolean; origenes?: string[] };
 
 const TEMA_PREDETERMINADO: TemaAlertasVisual = {
   primario: [29, 53, 87], secundario: [100, 116, 139], linea: [210, 220, 229], fuente: "helvetica",
@@ -39,8 +41,8 @@ const ETIQUETAS_DETALLE: Record<string, string> = {
   valorRecarga: "Valor de recarga", promedioUltimas5: "Promedio de las cinco anteriores",
   limitePermitido: "Límite permitido", porcentajeExceso: "Exceso porcentual",
   horaInicioPermitida: "Inicio de jornada permitido", horaFinPermitida: "Fin de jornada permitido",
-  cantidadRepostajes: "Cantidad de repostajes", kilometrajeInicial: "Kilometraje inicial",
-  kilometrajeFinal: "Kilometraje final", kmRecorridos: "Recorrido",
+  cantidadRepostajes: "Cantidad de repostajes", kilometrajeInicial: "Kilometraje Limite Minimo",
+  kilometrajeFinal: "Kilometraje Limite Maximo", kmRecorridos: "Recorrido",
   limiteMinimo: "Límite mínimo", limiteMaximo: "Límite máximo",
   periodoEvaluado: "Período evaluado", presupuestoConfigurado: "Presupuesto",
   presupuesto: "Presupuesto", gastoTotal: "Gasto total", excesoDolares: "Exceso",
@@ -96,12 +98,14 @@ function valorDetalle(clave: string, valor: unknown): string {
   return fechaVisible(String(valor));
 }
 
-function tablaRepostajes(refs: readonly RepostajeNormalizado[]): Tabla {
+function tablaRepostajes(refs: readonly RepostajeNormalizado[], mostrarEmpleado = false): Tabla {
   return {
-    encabezados: ["Fecha y hora", "Placa", "Estación", "Factura", "Valor", "Kilometraje"],
+    encabezados: ["Fecha y hora", mostrarEmpleado ? "Placa / empleado" : "Placa",
+      "Estación", "Factura", "Valor", "Kilometraje"],
     filas: refs.map((ref) => [
       [ref.fecha ? fechaVisible(ref.fecha) : null, horaVisible(ref.hora)].filter(Boolean).join(" "),
-      ref.placa ?? "",
+      mostrarEmpleado && typeof ref.empleado === "string" && ref.empleado
+        ? `${ref.placa ?? ""}\n${ref.empleado}` : ref.placa ?? "",
       ref.estacion ?? "", ref.numeroFactura ?? "",
       typeof ref.valorRecarga === "number" ? dinero(ref.valorRecarga) : "",
       typeof ref.kilometraje === "number" ? valorDetalle("kilometraje", ref.kilometraje) : "",
@@ -110,6 +114,39 @@ function tablaRepostajes(refs: readonly RepostajeNormalizado[]): Tabla {
     paddingCelda: 1, altoMinimoFila: 6,
     estilo: { tamano: 6.8 }, estiloEncabezado: { tamano: 6.8 },
   };
+}
+
+function agruparRepostajesViernes(alertas: readonly AlertaVisualNormalizada[]): AlertaPresentacion[] {
+  const viernes = alertas.filter(alerta => alerta.tipo === "REPOSTAJE_VIERNES");
+  if (viernes.length < 2) return [...alertas];
+  const vistos = new Set<string>();
+  const repostajes: RepostajeNormalizado[] = [];
+  for (const alerta of viernes) {
+    const referencias = alerta.repostajes.length ? alerta.repostajes
+      : [{ fecha: alerta.fecha ?? undefined, hora: alerta.hora, placa: alerta.placa ?? undefined }];
+    for (const ref of referencias) {
+      if (ref.idRegistro && vistos.has(ref.idRegistro)) continue;
+      if (ref.idRegistro) vistos.add(ref.idRegistro);
+      repostajes.push({ ...ref, empleado: alerta.empleado ?? ref.empleado });
+    }
+  }
+  const primero = viernes[0];
+  const origenes = [...new Set(viernes.map(alerta => alerta.origen).filter((origen): origen is string => Boolean(origen)))];
+  const agrupada: AlertaPresentacion = { ...primero, viernesAgrupados: true,
+    fecha: null, hora: null, placa: null, empleado: null,
+    descripcion: `${repostajes.length} repostajes registrados en viernes durante el período.`,
+    origen: origenes[0] ?? null, origenes,
+    detalles: {}, repostajes,
+    enlaceHoja: viernes.find(alerta => alerta.enlaceHoja)?.enlaceHoja ?? primero.enlaceHoja,
+    originales: viernes.flatMap(alerta => alerta.originales),
+  };
+  let agregado = false;
+  return alertas.flatMap(alerta => {
+    if (alerta.tipo !== "REPOSTAJE_VIERNES") return [alerta];
+    if (agregado) return [];
+    agregado = true;
+    return [agrupada];
+  });
 }
 
 function tablaDatos(filas: string[][]): Tabla {
@@ -185,7 +222,8 @@ export class AlertasVisualPDF {
     const ordenColor = (alerta: AlertaVisualNormalizada) =>
       alerta.color[0] === 177 && alerta.color[1] === 56 ? 0
         : alerta.color[0] === 178 && alerta.color[1] === 132 ? 1 : 2;
-    const alertasOrdenadas = opciones.alertas.map((alerta, indice) => ({ alerta, indice }))
+    const alertasOrdenadas = agruparRepostajesViernes(opciones.alertas)
+      .map((alerta, indice) => ({ alerta, indice }))
       .sort((a, b) => ordenColor(a.alerta) - ordenColor(b.alerta) || a.indice - b.indice);
     for (const { alerta } of alertasOrdenadas) {
       const lineas = AlertasVisualPDF.prepararLineas(doc, alerta, opciones.contentWidth - 18,
@@ -247,7 +285,7 @@ export class AlertasVisualPDF {
     doc.line(x, y + 8, x + ancho, y + 8);
   }
 
-  private static prepararLineas(doc: jsPDF, alerta: AlertaVisualNormalizada,
+  private static prepararLineas(doc: jsPDF, alerta: AlertaPresentacion,
     ancho: number, tema: TemaAlertasVisual, enlaceGeneral?: string): LineaVisual[] {
     const lineas: LineaVisual[] = [];
     const agregar = (texto: string, tipo: LineaVisual["tipo"], tamano = 8.5, alto = 4.5) => {
@@ -271,11 +309,13 @@ export class AlertasVisualPDF {
         tamano: 7.5, tabla });
     }
     if (alerta.repostajes.length > 1) {
-      agregar(`REPOSTAJES INVOLUCRADOS (${alerta.repostajes.length})`, "subtitulo", 7.5, 5.5);
+      agregar(alerta.viernesAgrupados
+        ? `REPOSTAJES EN VIERNES (${alerta.repostajes.length})`
+        : `REPOSTAJES INVOLUCRADOS (${alerta.repostajes.length})`, "subtitulo", 7.5, 5.5);
       const refs = [...alerta.repostajes].sort((a, b) =>
         String(a.fecha ?? "").localeCompare(String(b.fecha ?? ""))
         || String(a.hora ?? "").localeCompare(String(b.hora ?? "")));
-      const tabla = tablaRepostajes(refs);
+      const tabla = tablaRepostajes(refs, alerta.viernesAgrupados === true);
       lineas.push({ texto: "", tipo: "tabla", alto: altoTabla(doc, tabla, ancho, tema.fuente) + 4,
         tamano: 6.8, tabla });
     }
@@ -312,7 +352,9 @@ export class AlertasVisualPDF {
     }
     if (alerta.origen) {
       agregar("FUENTE", "subtitulo", 7.5, 5.5);
-      agregar(`Hoja de Excel - ${alerta.origen}`, "meta", 7.5, 4.5);
+      for (const origen of alerta.origenes ?? [alerta.origen]) {
+        agregar(`Hoja de Excel - ${origen}`, "meta", 7.5, 4.5);
+      }
       const enlace = alerta.enlaceHoja || enlaceGeneral;
       if (enlace && /^https?:\/\//i.test(enlace)) lineas.push({
         texto: "Abrir archivo de Excel", tipo: "link", alto: 4.5, tamano: 7.5, url: enlace,

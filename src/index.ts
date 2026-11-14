@@ -16,6 +16,7 @@ import { applyClarification, fieldsToClarify } from "./clarification.js";
 import { registrationSignature, stableRecordId } from "./drive-backup-queue.js";
 import { analyzeInvoice, camposFacturaFaltantes, facturaLegible, type InvoiceReading } from "./invoice.js";
 import { RateLimiter } from "./rate-limit.js";
+import { registrarPersonaSiFalta } from "./personas.js";
 import { appendPhotoWarning, appendReading, photoWarningRow, readingRow, sheetConfigFromEnv } from "./sheets.js";
 import { contenidoInvalido, lecturaConfiable, limiteAlcanzado, mensajeRegistroExitoso, pedirFactura, pedirKilometraje, primeraFotoRecibida, sesionExpirada } from "./templates.js";
 import { dashboardIssues, invoiceIssues, validationMessage } from "./validation.js";
@@ -112,7 +113,9 @@ async function startWhatsApp(): Promise<void> {
   }
 
   async function completeSession(jid: string, session: PendingSession): Promise<void> {
-    if (!session.reading || !session.invoice || !session.lastValidSentAt) return;
+    if (!session.reading || !session.invoice || !session.lastValidSentAt
+      || !session.dashboardPhoto || !session.invoicePhoto
+      || !lecturaConfiable(session.reading) || !facturaLegible(session.invoice)) return;
     const input = {
       phone: session.phone,
       jid,
@@ -146,6 +149,19 @@ async function startWhatsApp(): Promise<void> {
       }
       const range = await appendReading(sheetConfig, input);
       console.log(`Lectura y factura guardadas en Google Sheets (${range})`);
+      if (session.invoice.placa) {
+        try {
+          const persona = await registrarPersonaSiFalta(sheetConfig, {
+            phone: session.phone, jid, placa: session.invoice.placa,
+          });
+          if (persona.estado === "CREADA") {
+            console.log(`[OK] Personas: placa ${persona.persona.placa} registrada como USUARIO_DESCONOCIDO.`);
+          }
+        } catch (error) {
+          console.error("Matriz se guardó, pero no se pudo registrar la placa en Personas:",
+            error instanceof Error ? error.message : "error desconocido");
+        }
+      }
       if (backupId && backupRuntime) {
         try { await backupRuntime.markRegistered(backupId, range); }
         catch (error) { console.error("Matriz se guardó, pero el respaldo quedó pendiente de conciliación:", error instanceof Error ? error.message : "error desconocido"); }

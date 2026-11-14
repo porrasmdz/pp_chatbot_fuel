@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { DriveBackupQueue, registrationSignature, stableRecordId } from "../src/drive-backup-queue.ts";
+import { DriveBackupQueue, registrationSignature, stableRecordId,
+  type BackupQueueEvent } from "../src/drive-backup-queue.ts";
 import { identifyPerson } from "../src/personas.ts";
 import type { BackupResult } from "../src/drive-backup-service.ts";
 
@@ -67,5 +68,68 @@ test("bloquea errores permanentes hasta reintento explícito", async () => {
     assert.equal(await queue.resetBlocked(), 1);
     assert.equal(await queue.runDue(async () => result(id, "COMPLETO"), 999999), 1);
     assert.equal(await queue.isComplete(id), true);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("reintenta cinco veces con espera incremental y luego registra fallo", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "global-crops-retries-"));
+  const id = "registro-sin-persona";
+  try {
+    const queue = new DriveBackupQueue(dir, 5);
+    await queue.stage(stageInput(id));
+    await queue.markReady(id);
+    const events: BackupQueueEvent[] = [];
+    const attemptsAt = [0, 5_000, 15_000, 35_000, 75_000, 155_000];
+    for (const now of attemptsAt) {
+      assert.equal(await queue.runDue(async () => ({ ...result(id, "FALLIDO"),
+        error: "No coincide con Personas" }), now, event => events.push(event)), 1);
+    }
+    assert.deepEqual(events.filter(event => event.type === "retry").map(event => event.nextAttemptAt),
+      attemptsAt.slice(1));
+    assert.equal(events.at(-1)?.type, "blocked");
+    assert.equal(events.at(-1)?.type === "blocked" && events.at(-1).reintentosAgotados, true);
+    assert.equal((await queue.get(id))?.attempts, 6);
+    assert.equal((await queue.get(id))?.status, "BLOCKED");
+    assert.equal(await queue.runDue(async () => result(id, "COMPLETO"), 999_999), 0);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("valida el límite de reintentos configurable", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "global-crops-retry-config-"));
+  const anterior = process.env.GOOGLE_DRIVE_MAX_RETRIES;
+  try {
+    assert.throws(() => new DriveBackupQueue(dir, -1), /GOOGLE_DRIVE_MAX_RETRIES/);
+    process.env.GOOGLE_DRIVE_MAX_RETRIES = "2";
+    assert.equal(new DriveBackupQueue(dir).maxRetries, 2);
+    process.env.GOOGLE_DRIVE_MAX_RETRIES = "inválido";
+    assert.throws(() => new DriveBackupQueue(dir), /GOOGLE_DRIVE_MAX_RETRIES/);
+    const queue = new DriveBackupQueue(dir, 0);
+    await queue.stage(stageInput("sin-reintentos"));
+    await queue.markReady("sin-reintentos");
+    await queue.runDue(async () => result("sin-reintentos", "FALLIDO"), 0);
+    assert.equal((await queue.get("sin-reintentos"))?.status, "BLOCKED");
+  } finally {
+    if (anterior === undefined) delete process.env.GOOGLE_DRIVE_MAX_RETRIES;
+    else process.env.GOOGLE_DRIVE_MAX_RETRIES = anterior;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("bloquea un trabajo antiguo que ya excede el nuevo límite", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "global-crops-retry-old-"));
+  try {
+    const anterior = new DriveBackupQueue(dir, 5);
+    await anterior.stage(stageInput("registro-antiguo"));
+    await anterior.markReady("registro-antiguo");
+    await anterior.runDue(async () => result("registro-antiguo", "FALLIDO"), 0);
+    const actual = new DriveBackupQueue(dir, 0);
+    let called = false;
+    const events: BackupQueueEvent[] = [];
+    assert.equal(await actual.runDue(async () => { called = true;
+      return result("registro-antiguo", "COMPLETO"); }, 5000,
+    event => events.push(event)), 1);
+    assert.equal(called, false);
+    assert.equal((await actual.get("registro-antiguo"))?.status, "BLOCKED");
+    assert.equal(events[0].type, "blocked");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

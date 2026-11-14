@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ReportesPdfService } from "../src/reportes-pdf-service.ts";
+import { calendarioAgendaNoviembre2026 } from "./fixtures/calendario-agenda-noviembre-2026.mjs";
+import { adaptarDatosReporte } from "../src/reporte-data-adapter.ts";
+import { resultadoAlertasNoviembre2026 } from "./fixtures/resultado-alertas-noviembre-2026.mjs";
 
 test("genera encabezado, contenido paginado y pie en todas las páginas", () => {
   const reporte = new ReportesPdfService({
@@ -22,6 +25,20 @@ test("genera encabezado, contenido paginado y pie en todas las páginas", () => 
   assert.equal(reporte.config.contenido.padding.izquierda, 10);
   assert.equal(reporte.config.contenido.padding.derecha, 6);
   assert.deepEqual(reporte.generarBuffer(), Buffer.from(pdf, "latin1"));
+});
+
+test("conserva el encabezado al paginar agenda y alertas", () => {
+  const reporte = new ReportesPdfService();
+  reporte.agregarEncabezado({ titulo: "CABECERA PERSISTENTE" });
+  reporte.agregarCalendarioAgenda(calendarioAgendaNoviembre2026);
+  reporte.nuevaPagina();
+  const datos = adaptarDatosReporte(resultadoAlertasNoviembre2026);
+  reporte.agregarAlertasVisual(datos.alertas, datos.periodo);
+  const pdf = reporte.generarBuffer().toString("latin1");
+  const paginas = (pdf.match(/\/Type \/Page\b/g) ?? []).length;
+  const cabeceras = (pdf.match(/\(CABECERA PERSISTENTE\)/g) ?? []).length;
+  assert.ok(paginas > 4);
+  assert.equal(cabeceras, paginas);
 });
 
 test("rechaza una configuración sin área de contenido", () => {
@@ -162,6 +179,20 @@ test("carátula sin header ni footer e índices solo con elementos indexables", 
   assert.ok(!paginas[0].includes("(1 /"));
   assert.ok(paginas[1].includes("(1 /"));
   assert.ok(paginas[2].includes("(B. Excluido)"));
+});
+
+test("numera e indexa subtítulos desde 1 en cada sección", () => {
+  const reporte = new ReportesPdfService({ tituloSeccion: { numeracion: "romanos" } });
+  reporte.agregarTitulo("Indicadores");
+  reporte.agregarSubtitulo("Detalle por vehículo");
+  reporte.agregarSubtitulo("Interpretación");
+  reporte.agregarTitulo("Alertas");
+  reporte.agregarSubtitulo("Repostaje en viernes");
+  const pdf = reporte.generarBuffer().toString("latin1");
+  for (const titulo of ["I. Indicadores", "1. Detalle por vehículo", "2. Interpretación",
+    "II. Alertas", "1. Repostaje en viernes"]) {
+    assert.equal(pdf.split(`(${titulo})`).length - 1, 2);
+  }
 });
 
 test("reparte automáticamente los índices en más de una página", () => {

@@ -72,6 +72,11 @@ export function nombreArchivo(tipoReporte, { inicio, fin }) {
   throw new Error(`Tipo de reporte no válido: ${tipoReporte}`);
 }
 
+export function resolverPeriodoIndicadores({ fin }) {
+  if (!fechaValida(fin)) throw new Error("Fecha de corte inválida para indicadores");
+  return { inicio: `${fin.slice(0, 7)}-01`, fin };
+}
+
 function fechasDelPeriodo(inicio, fin) {
   const fechas = [];
   const cursor = new Date(`${inicio}T12:00:00Z`);
@@ -115,7 +120,7 @@ function validarConsulta(resultado, periodo) {
   return meses;
 }
 
-function portada(tipoReporte, periodo, fechaEmision) {
+function portada(tipoReporte, periodo, periodoIndicadores, fechaEmision) {
   const nombre = tipoReporte.toUpperCase();
   return {
     titulo: `REPORTE ${nombre} DE INCIDENCIAS`,
@@ -126,6 +131,8 @@ function portada(tipoReporte, periodo, fechaEmision) {
       `Fecha de inicio: ${fechaLarga(periodo.inicio)}`,
       `Fecha de fin:    ${fechaLarga(periodo.fin)}`,
     ],
+    etiquetaAdicional: "Indicadores acumulados",
+    lineasAdicionales: [`${fechaLarga(periodoIndicadores.inicio)} al ${fechaLarga(periodoIndicadores.fin)}`],
     fechaEmision,
   };
 }
@@ -140,10 +147,12 @@ export async function generarReporteIncidencias({ tipoReporte, fechaInicio, fech
   if (!(tipoReporte in NOMBRES) || !fechaValida(fechaInicio) || !fechaValida(fechaFin)
     || fechaInicio > fechaFin) throw new Error("Tipo o período de reporte inválido");
   const periodo = { inicio: fechaInicio, fin: fechaFin };
+  const periodoIndicadores = resolverPeriodoIndicadores(periodo);
   const salidaRelativa = rutaSalida ?? join("output", nombreArchivo(tipoReporte, periodo));
   const salida = isAbsolute(salidaRelativa) ? salidaRelativa : resolve(RAIZ, salidaRelativa);
   log(`[INFO] Iniciando reporte ${tipoReporte}.`);
   log(`[INFO] Período: ${textoPeriodo(periodo)}`);
+  log(`[INFO] Indicadores: ${textoPeriodo(periodoIndicadores)}`);
   log("[INFO] Consultando alertas en Google Sheets...");
   let resultado;
   try {
@@ -167,6 +176,18 @@ export async function generarReporteIncidencias({ tipoReporte, fechaInicio, fech
     return { generado: false, ruta: null, cantidadAlertas: 0 };
   }
 
+  log("[INFO] Consultando indicadores acumulados...");
+  const obtenerIndicadores = dependencias.obtenerIndicadores ?? (async (rango) => {
+    const { IndicadoresCombustibleService } = await import("../dist/indicadores-combustible-service.js");
+    return IndicadoresCombustibleService.fromEnv().obtenerIndicadores(rango);
+  });
+  const indicadores = await obtenerIndicadores(periodoIndicadores);
+  if (!indicadores || indicadores.periodo?.inicio !== periodoIndicadores.inicio
+    || indicadores.periodo?.fin !== periodoIndicadores.fin
+    || !Array.isArray(indicadores.vehiculos)) throw new Error("La respuesta de indicadores está incompleta");
+  log(`[OK] Indicadores de ${indicadores.vehiculos.length} vehículos procesados.`);
+  for (const advertencia of indicadores.advertencias ?? []) log(`[WARN] ${advertencia}`);
+
   log("[INFO] Adaptando información del reporte...");
   const adaptar = dependencias.adaptarDatos ?? (async (datos) => {
     const { adaptarDatosReporte } = await import("../dist/reporte-data-adapter.js");
@@ -181,24 +202,29 @@ export async function generarReporteIncidencias({ tipoReporte, fechaInicio, fech
   const generacion = new Date(resultado.fechaGeneracion);
   if (Number.isNaN(generacion.getTime())) throw new Error("Fecha de generación inválida en la respuesta");
   log("[INFO] Generando portada...");
-  const reporte = await crearReporte({ caratula: portada(tipoReporte, periodo,
-    fechaLarga(fechaGuayaquil(generacion))) });
+  const reporte = await crearReporte({ caratula: portada(tipoReporte, periodo, periodoIndicadores,
+    fechaLarga(fechaGuayaquil(generacion))), tituloSeccion: { numeracion: "romanos" } });
   reporte.agregarEncabezado({ titulo: "Incidencias de repostaje",
     subtitulo: `Control de repostajes y kilometraje · ${textoPeriodo(periodo)}` });
   reporte.agregarPiePagina({ texto: "Global Crops  |  Incidencias de repostaje" });
-  reporte.agregarTitulo("Calendario y agenda");
+  log("[INFO] Generando indicadores y gráficos de rendimiento...");
+  reporte.agregarIndicadoresCombustible(indicadores,
+    { tituloSeccion: "Indicadores", mostrarTitulo: true });
+  log("[INFO] Generando detalle de alertas...");
+  reporte.nuevaPagina();
+  reporte.agregarTitulo("Alertas");
+  reporte.agregarAlertasVisual(datos.alertas, datos.periodo);
+  reporte.nuevaPagina();
+  reporte.agregarTitulo("Calendario");
   log("[INFO] Generando calendario...");
   const calendario = mesesDelCalendario(datos.calendario);
   for (const mes of calendario) {
     const clave = `${mes.anio}-${String(mes.mes).padStart(2, "0")}`;
     if (`${clave}-01` <= periodo.fin && `${clave}-31` >= periodo.inicio) {
-      reporte.agregarCalendarioAgenda(mes, { periodo });
+      reporte.agregarCalendarioAgenda(mes, { periodo,
+        subtitulo: `Agenda de ${mes.nombreMes ?? new Intl.DateTimeFormat("es-EC", { month: "long" }).format(new Date(Date.UTC(mes.anio, mes.mes - 1, 1)))} de ${mes.anio}` });
     }
   }
-  log("[INFO] Generando detalle de alertas...");
-  reporte.nuevaPagina();
-  reporte.agregarTitulo("Detalle de incidencias");
-  reporte.agregarAlertasVisual(datos.alertas, datos.periodo);
   log("[INFO] Aplicando paginación e índices...");
   const pdf = reporte.generarBuffer();
   log("[INFO] Guardando documento...");

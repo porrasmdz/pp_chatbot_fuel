@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { adaptarDatosReporte } from "../src/reporte-data-adapter.ts";
 import { ReportesPdfService } from "../src/reportes-pdf-service.ts";
 import { resultadoAlertasNoviembre2026 } from "./fixtures/resultado-alertas-noviembre-2026.mjs";
-import { generarReporteIncidencias, nombreArchivo, resolverPeriodo } from "../scripts/reporte-incidencias.js";
+import { generarReporteIncidencias, nombreArchivo, resolverPeriodo, resolverPeriodoIndicadores } from "../scripts/reporte-incidencias.js";
 
 function respuestaPara(inicio: string, fin: string) {
   const resultado = structuredClone(resultadoAlertasNoviembre2026);
@@ -21,6 +21,11 @@ function respuestaPara(inicio: string, fin: string) {
 }
 
 const dependenciasPDF = { adaptarDatos: adaptarDatosReporte,
+  obtenerIndicadores: async (periodo: { inicio: string; fin: string }) => ({
+    periodo, resumen: { kmRecorridos: null, galonesRepostados: null, gastoCombustible: null,
+      kmPorGalon: null, costoPorKm: null, vehiculosEvaluados: 0 },
+    vehiculos: [], interpretaciones: [], advertencias: [],
+  }),
   crearReporte: (config: ConstructorParameters<typeof ReportesPdfService>[0]) =>
     new ReportesPdfService(config) };
 
@@ -36,6 +41,10 @@ test("resuelve los tres períodos en Guayaquil, cruces de año y febrero bisiest
     { inicio: "2028-02-01", fin: "2028-02-29" });
   assert.equal(nombreArchivo("semanal", { inicio: "2026-11-09", fin: "2026-11-15" }),
     "reporte-semanal-2026-11-09-al-2026-11-15.pdf");
+  assert.deepEqual(resolverPeriodoIndicadores({ fin: "2026-11-15" }),
+    { inicio: "2026-11-01", fin: "2026-11-15" });
+  assert.deepEqual(resolverPeriodoIndicadores({ fin: "2027-01-03" }),
+    { inicio: "2027-01-01", fin: "2027-01-03" });
   assert.throws(() => resolverPeriodo("diario", ["--fecha=2026-11-31"]));
   assert.throws(() => resolverPeriodo("mensual", ["--mes=13", "--anio=2026"]));
 });
@@ -63,7 +72,14 @@ test("genera PDF diario, semanal y mensual con una sola ruta compartida", async 
       const pdf = (await readFile(ruta)).toString("latin1");
       assert.ok(pdf.includes(`REPORTE ${tipoReporte.toUpperCase()} DE INCIDENCIAS`));
       assert.ok(pdf.includes("Control de repostajes y kilometraje"));
-      assert.ok(pdf.includes("Detalle de incidencias"));
+      assert.ok(pdf.includes("I. Indicadores"));
+      assert.ok(pdf.includes("II. Alertas"));
+      assert.ok(pdf.includes("III. Calendario"));
+      assert.ok(pdf.includes("1. RESUMEN DEL PERÍODO"));
+      assert.ok(pdf.includes("2. CONTROL DE PRESUPUESTO MENSUAL"));
+      assert.ok(pdf.includes("3. RECORRIDO Y RENDIMIENTO GENERAL"));
+      assert.ok(pdf.includes("1. Agenda de NOVIEMBRE de 2026"));
+      assert.ok(pdf.includes("1. Repostaje en viernes"));
       assert.ok(logs.some((linea) => linea.startsWith("[OK] Reporte generado:")));
     }
   } finally {
@@ -78,14 +94,17 @@ test("sin alertas no adapta, no crea PDF y conserva un archivo anterior", async 
     await writeFile(ruta, "PDF ANTERIOR");
     const entrada = respuestaPara("2026-11-14", "2026-11-14");
     let preparoDatos = false;
+    let consultoIndicadores = false;
     const logs: string[] = [];
     const estado = await generarReporteIncidencias({ tipoReporte: "diario",
       fechaInicio: "2026-11-14", fechaFin: "2026-11-14", rutaSalida: ruta,
       dependencias: { obtenerAlertas: async () => entrada,
+        obtenerIndicadores: async () => { consultoIndicadores = true; throw new Error("No debe ejecutarse"); },
         adaptarDatos: () => { preparoDatos = true; throw new Error("No debe ejecutarse"); } },
       log: (mensaje: string) => logs.push(mensaje) });
     assert.equal(estado.generado, false);
     assert.equal(preparoDatos, false);
+    assert.equal(consultoIndicadores, false);
     assert.equal((await readFile(ruta, "utf8")), "PDF ANTERIOR");
     assert.ok(logs.includes("[INFO] No se generó ningún PDF."));
   } finally {

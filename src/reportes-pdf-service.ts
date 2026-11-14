@@ -1,8 +1,10 @@
 import { jsPDF } from "jspdf";
 import { Chart, registerables, type ChartConfiguration } from "chart.js";
 import { createCanvas } from "@napi-rs/canvas";
-import { CalendarioAgendaPDF, type DatosCalendarioAgenda } from "./calendario-agenda-pdf.js";
+import { CalendarioAgendaPDF, ALTO_MINICALENDARIO, type DatosCalendarioAgenda } from "./calendario-agenda-pdf.js";
 import { AlertasVisualPDF } from "./alertas-visual-pdf.js";
+import { IndicadoresCombustiblePDF } from "./indicadores-combustible-pdf.js";
+import type { DatosIndicadoresCombustible } from "./indicadores-combustible-service.js";
 import type { AlertaVisualNormalizada } from "./reporte-data-adapter.js";
 
 Chart.register(...registerables);
@@ -15,7 +17,8 @@ export type EstiloTexto = { color?: ColorTexto; fuente?: string; tamano?: number
 export type Config = {
   pagina: { formato: "a4" | "letter"; margen: number };
   caratula: { titulo: string; fechaEmision: string; alineacion: "centro" | "izquierda";
-    subtitulo: string; etiquetaPeriodo: string; lineasPeriodo: string[] };
+    subtitulo: string; etiquetaPeriodo: string; lineasPeriodo: string[];
+    etiquetaAdicional: string; lineasAdicionales: string[] };
   indices: { titulo: string; tituloTablas: string; tituloFiguras: string; altoFila: number; espacioGrupo: number };
   encabezado: { alto: number; padding: Padding };
   contenido: { padding: Padding };
@@ -63,7 +66,8 @@ export type ConfigEntrada = {
 const CONFIG_PREDETERMINADA: Config = {
   pagina: { formato: "a4", margen: 16 },
   caratula: { titulo: "Reporte", fechaEmision: "", alineacion: "centro",
-    subtitulo: "", etiquetaPeriodo: "", lineasPeriodo: [] },
+    subtitulo: "", etiquetaPeriodo: "", lineasPeriodo: [],
+    etiquetaAdicional: "", lineasAdicionales: [] },
   indices: { titulo: "Tabla de Contenidos", tituloTablas: "Índice de Tablas",
     tituloFiguras: "Índice de Figuras", altoFila: 6, espacioGrupo: 5 },
   encabezado: { alto: 22, padding: { arriba: 0, derecha: 6, abajo: 0, izquierda: 6 } },
@@ -106,7 +110,7 @@ export type Row = { elementos: ElementoRow[]; espacio?: number; leyenda?: string
   estilo?: EstiloTexto; estiloLeyenda?: EstiloTexto };
 
 type EstiloResuelto = { color: ColorTexto; fuente: string; tamano: number; orientacion: OrientacionTexto };
-type EntradaIndice = { tipo: "titulo" | "tabla" | "figura" | "row"; texto: string; pagina: number };
+type EntradaIndice = { tipo: "titulo" | "subtitulo" | "tabla" | "figura" | "row"; texto: string; pagina: number };
 
 /** Arma reportes de texto paginados. Las medidas de Config se expresan en mm y pt para la fuente. */
 export class ReportesPdfService {
@@ -118,6 +122,7 @@ export class ReportesPdfService {
   private contenidoIniciado = false;
   private finalizado = false;
   private numeroTitulo = 0;
+  private numeroSubtitulo = 0;
   private numeroTabla = 0;
   private numeroFigura = 0;
   private numeroSeccion = 0;
@@ -133,7 +138,9 @@ export class ReportesPdfService {
         alineacion: config.caratula?.alineacion ?? CONFIG_PREDETERMINADA.caratula.alineacion,
         subtitulo: config.caratula?.subtitulo ?? "",
         etiquetaPeriodo: config.caratula?.etiquetaPeriodo ?? "",
-        lineasPeriodo: [...(config.caratula?.lineasPeriodo ?? [])] },
+        lineasPeriodo: [...(config.caratula?.lineasPeriodo ?? [])],
+        etiquetaAdicional: config.caratula?.etiquetaAdicional ?? "",
+        lineasAdicionales: [...(config.caratula?.lineasAdicionales ?? [])] },
       indices: { ...CONFIG_PREDETERMINADA.indices, ...config.indices },
       encabezado: {
         alto: config.encabezado?.alto ?? CONFIG_PREDETERMINADA.encabezado.alto,
@@ -216,6 +223,7 @@ export class ReportesPdfService {
     this.contenidoIniciado = true;
     const textoEstilo = this.resolverEstilo(estilo, this.config.fuente.tituloSeccion, this.config.colores.tituloSeccion);
     const numero = this.formatoNumero(++this.numeroTitulo);
+    this.numeroSubtitulo = 0;
     this.aplicarEstilo(textoEstilo, "bold");
     const lineas = this.pdf.splitTextToSize(`${numero}. ${titulo}`, this.anchoContenido) as string[];
     const altoLinea = textoEstilo.tamano * 25.4 / 72 * this.config.fuente.interlineado;
@@ -231,6 +239,37 @@ export class ReportesPdfService {
     }
     this.yContenido += this.config.tituloSeccion.espacioDespues;
     return this;
+  }
+
+  /** Añade un título de segundo nivel, numerado dentro de la sección e indexable. */
+  agregarSubtitulo(titulo: string, estilo: OpcionesTitulo = {}): this {
+    this.asegurarEditable();
+    if (!titulo.trim()) throw new Error("El subtítulo no puede estar vacío");
+    const textoEstilo = this.resolverEstilo(estilo, this.config.fuente.subtitulo + 1,
+      this.config.colores.tituloSeccion);
+    this.aplicarEstilo(textoEstilo, "bold");
+    const texto = `${this.numeroSubtitulo + 1}. ${titulo}`;
+    const lineas = this.pdf.splitTextToSize(texto, this.anchoContenido) as string[];
+    const altoLinea = textoEstilo.tamano * 25.4 / 72 * this.config.fuente.interlineado;
+    this.reservar(4 + lineas.length * altoLinea + 3);
+    this.numeroSubtitulo++;
+    if (estilo.indexable !== false) this.registrarIndice("subtitulo", texto);
+    this.yContenido += 4;
+    for (const linea of lineas) {
+      this.yContenido += altoLinea;
+      this.escribirTexto(linea, this.xContenido, this.anchoContenido, this.yContenido, textoEstilo);
+    }
+    this.yContenido += 3;
+    return this;
+  }
+
+  /** Numera e indexa un subtítulo dibujado por otro componente en la página actual. */
+  registrarSubtitulo(titulo: string): string {
+    this.asegurarEditable();
+    if (!titulo.trim()) throw new Error("El subtítulo no puede estar vacío");
+    const texto = `${++this.numeroSubtitulo}. ${titulo}`;
+    this.registrarIndice("subtitulo", texto);
+    return texto;
   }
 
   /** Dibuja una tabla al ancho útil. Repite sus encabezados si pasa a otra página. */
@@ -340,13 +379,16 @@ export class ReportesPdfService {
 
   /** Dibuja la agenda con datos inyectados, sin consultar servicios externos. */
   agregarCalendarioAgenda(calendario?: DatosCalendarioAgenda,
-    opciones: { mes?: number; anio?: number; periodo?: { inicio: string; fin: string } } = {}): this {
+    opciones: { mes?: number; anio?: number; periodo?: { inicio: string; fin: string };
+      subtitulo?: string } = {}): this {
     this.asegurarEditable();
     this.contenidoIniciado = true;
-    if (this.finContenido - this.yContenido < 58 * this.anchoContenido / 112 + 45) this.crearPagina();
+    if (this.finContenido - this.yContenido < ALTO_MINICALENDARIO * this.anchoContenido / 112
+      + 45 + (opciones.subtitulo ? 13 : 0)) this.crearPagina();
+    if (opciones.subtitulo) this.agregarSubtitulo(opciones.subtitulo);
     const resultado = CalendarioAgendaPDF.render(this.pdf, {
       calendario,
-      ...opciones,
+      mes: opciones.mes, anio: opciones.anio, periodo: opciones.periodo,
       startY: this.yContenido,
       marginX: this.xContenido,
       contentWidth: this.anchoContenido,
@@ -355,7 +397,7 @@ export class ReportesPdfService {
         secundario: this.config.colores.subtitulo,
         ...this.config.agenda,
         fuente: this.config.fuente.familia },
-      onNewPage: () => { this.crearPagina(false); return this.yContenido; },
+      onNewPage: () => { this.crearPagina(); return this.yContenido; },
     });
     this.yContenido = resultado.endY;
     return this;
@@ -373,11 +415,45 @@ export class ReportesPdfService {
       theme: { primario: this.config.colores.encabezado,
         secundario: this.config.colores.subtitulo,
         linea: this.config.agenda.linea, fuente: this.config.fuente.familia },
-      onNewPage: () => { this.crearPagina(false); return this.yContenido; },
+      onNewPage: () => { this.crearPagina(); return this.yContenido; },
+      onAlertTitle: (titulo) => this.registrarSubtitulo(titulo),
       onTable: (tabla, startY, x, ancho) => {
         this.yContenido = startY;
         const paginasAntes = this.pdf.getNumberOfPages();
-        this.agregarTabla(tabla, { x, ancho, sinEncabezadoAlPaginar: true });
+        this.agregarTabla(tabla, { x, ancho });
+        return { endY: this.yContenido,
+          paginasAgregadas: this.pdf.getNumberOfPages() - paginasAntes };
+      },
+    });
+    this.yContenido = resultado.endY;
+    return this;
+  }
+
+  /** Añade indicadores acumulados ya calculados, con gráficos y paginación de la plantilla. */
+  agregarIndicadoresCombustible(datos: DatosIndicadoresCombustible,
+    opciones: { tituloSeccion?: string; mostrarTitulo?: boolean } = {}): this {
+    this.asegurarEditable();
+    this.contenidoIniciado = true;
+    this.agregarTitulo(opciones.tituloSeccion ?? "Rendimiento del Combustible");
+    const resultado = IndicadoresCombustiblePDF.render(this.pdf, {
+      datos, startY: this.yContenido, marginX: this.xContenido,
+      contentWidth: this.anchoContenido, bottomY: this.finContenido,
+      mostrarTitulo: opciones.mostrarTitulo ?? false,
+      theme: { primario: this.config.colores.encabezado, secundario: this.config.colores.subtitulo,
+        linea: this.config.agenda.linea, fuente: this.config.fuente.familia },
+      onNewPage: () => { this.crearPagina(); return this.yContenido; },
+      onSubtitulo: (titulo, startY) => {
+        this.yContenido = startY;
+        const paginasAntes = this.pdf.getNumberOfPages();
+        this.agregarSubtitulo(titulo);
+        return { endY: this.yContenido,
+          paginasAgregadas: this.pdf.getNumberOfPages() - paginasAntes };
+      },
+      renderChart: (config, anchoPx, altoPx) => this.renderizarGrafico(config, anchoPx, altoPx),
+      onTable: (tabla, startY, x, ancho) => {
+        this.yContenido = startY;
+        const paginasAntes = this.pdf.getNumberOfPages();
+        this.agregarTabla(tabla, { x, ancho });
         return { endY: this.yContenido,
           paginasAgregadas: this.pdf.getNumberOfPages() - paginasAntes };
       },
@@ -592,6 +668,21 @@ export class ReportesPdfService {
         this.pdf.text(linea, x, y);
         y += 8;
       }
+      if (this.config.caratula.etiquetaAdicional) {
+        y += 8;
+        this.pdf.setFont(this.config.fuente.familia, "bold");
+        this.pdf.setFontSize(this.config.fuente.subtitulo);
+        this.pdf.setTextColor(...this.config.colores.encabezado);
+        this.pdf.text(this.config.caratula.etiquetaAdicional, x, y);
+        y += 9;
+        this.pdf.setFont(this.config.fuente.familia, "normal");
+        this.pdf.setFontSize(this.config.fuente.cuerpo + 1);
+        this.pdf.setTextColor(...this.config.colores.cuerpo);
+        for (const linea of this.config.caratula.lineasAdicionales) {
+          this.pdf.text(linea, x, y);
+          y += 8;
+        }
+      }
       y += 10;
       this.pdf.setFontSize(this.config.fuente.piePagina + 1);
       this.pdf.setTextColor(...this.config.colores.subtitulo);
@@ -613,9 +704,9 @@ export class ReportesPdfService {
   }
 
   private planificarIndices(): Array<Array<{ tipo: "titulo" | "grupo" | "entrada"; texto: string;
-    y: number; lineas?: string[]; pagina?: number }>> {
+    y: number; lineas?: string[]; pagina?: number; nivel?: number }>> {
     type Bloque = { tipo: "titulo" | "grupo" | "entrada"; texto: string;
-      y: number; lineas?: string[]; pagina?: number };
+      y: number; lineas?: string[]; pagina?: number; nivel?: number };
     const paginas: Bloque[][] = [];
     const xTexto = this.anchoContenido - 32;
     const altoLinea = this.config.fuente.cuerpo * 25.4 / 72 * this.config.fuente.interlineado;
@@ -627,7 +718,7 @@ export class ReportesPdfService {
       paginas.at(-1)!.push({ tipo: "titulo", texto: this.config.indices.titulo, y });
     };
     const grupos = [
-      { nombre: "Contenido", entradas: this.entradasIndice.filter((e) => e.tipo === "titulo" || e.tipo === "row") },
+      { nombre: "Contenido", entradas: this.entradasIndice.filter((e) => e.tipo === "titulo" || e.tipo === "subtitulo" || e.tipo === "row") },
       { nombre: this.config.indices.tituloTablas, entradas: this.entradasIndice.filter((e) => e.tipo === "tabla") },
       { nombre: this.config.indices.tituloFiguras, entradas: this.entradasIndice.filter((e) => e.tipo === "figura") },
     ].filter((grupo) => grupo.entradas.length > 0);
@@ -653,7 +744,8 @@ export class ReportesPdfService {
         }
         y += entrada.alto;
         paginas.at(-1)!.push({ tipo: "entrada", texto: entrada.texto, y,
-          lineas: entrada.lineas, pagina: entrada.pagina });
+          lineas: entrada.lineas, pagina: entrada.pagina,
+          nivel: "tipo" in entrada && entrada.tipo === "subtitulo" ? 2 : 1 });
       }
     }
     return paginas;
@@ -678,7 +770,7 @@ export class ReportesPdfService {
           this.pdf.setFont(this.config.fuente.familia, "normal");
           this.pdf.setFontSize(this.config.fuente.cuerpo);
           this.pdf.setTextColor(...this.config.colores.cuerpo);
-          const xEntrada = this.xContenido + 2;
+          const xEntrada = this.xContenido + (bloque.nivel === 2 ? 7 : 2);
           const xPagina = this.xContenido + this.anchoContenido - 2;
           const altoLinea = this.config.fuente.cuerpo * 25.4 / 72 * this.config.fuente.interlineado;
           const lineas = bloque.lineas ?? [];

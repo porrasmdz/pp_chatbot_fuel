@@ -48,6 +48,11 @@ test("dibuja los 30 días, marca las alertas y ordena eventos sin modificar dato
   assert.equal(tres.pagina, cuatro.pagina);
   assert.equal(tres.y, cuatro.y);
   assert.ok(tres.y > uno.y);
+  const fuenteMini = 8 * 178 / 112;
+  const unoMini = textos.find((item) => item.texto === "1" && Math.abs(item.fuente - fuenteMini) < 0.01);
+  const ochoMini = textos.find((item) => item.texto === "8" && Math.abs(item.fuente - fuenteMini) < 0.01);
+  assert.ok(unoMini && ochoMini);
+  assert.ok(Math.abs(ochoMini.y - unoMini.y - 7 * 178 / 112) < 0.01);
   assert.equal(circulos.filter((radio) => Math.abs(radio - 0.55 * 178 / 112) < 0.001).length, 5);
   assert.equal(textos.filter((item) => item.texto.includes("Pico de recarga")).length, 1);
   const ocho = textos.findIndex((item) => item.texto.includes("08:00"));

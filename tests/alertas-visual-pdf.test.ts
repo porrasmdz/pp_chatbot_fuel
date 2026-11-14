@@ -21,7 +21,10 @@ test("representa las nueve incidencias y pagina las evidencias acumulativas", ()
   assert.ok(pdf.includes("Promedio de las cinco anteriores"));
   assert.ok(pdf.includes("Límite permitido"));
   assert.ok(pdf.includes("Exceso porcentual"));
-  assert.ok(pdf.includes("Desglose por vehículo"));
+  assert.ok(pdf.includes("DESGLOSE POR VEHÍCULO"));
+  assert.ok(pdf.includes("DATOS DE RESPALDO"));
+  assert.ok(pdf.includes("Dato"));
+  assert.ok(pdf.includes("Valor"));
   assert.ok(!pdf.includes("Alcance: vehículo"));
   assert.ok(pdf.includes("Alcance: global"));
   assert.ok(pdf.includes("Hoja de Excel -"));
@@ -31,6 +34,42 @@ test("representa las nueve incidencias y pagina las evidencias acumulativas", ()
   assert.ok(!pdf.includes("Límite máximo"));
   assert.ok(!pdf.includes("Fecha: null"));
   assert.ok(pdf.indexOf("16/11/2026 08:00") < pdf.indexOf("16/11/2026 15:00"));
+});
+
+test("ordena incidencias rojas, amarillas y luego las demás sin mutar la entrada", () => {
+  const datos = adaptarDatosReporte(resultadoAlertasNoviembre2026);
+  const ordenOriginal = datos.alertas.map(alerta => alerta.id);
+  const titulos: string[] = [];
+  AlertasVisualPDF.render(new jsPDF({ unit: "mm", format: "a4" }), {
+    alertas: datos.alertas, periodo: datos.periodo,
+    startY: 20, marginX: 16, contentWidth: 178, bottomY: 280,
+    onAlertTitle: titulo => { titulos.push(titulo); return `${titulos.length}. ${titulo}`; },
+  });
+  const grupo = (titulo: string) => /Repostaje en viernes|Kilometraje excedido|Presupuesto excedido/.test(titulo)
+    ? 0 : /Pico de recarga|Kilometraje en el límite/.test(titulo) ? 1 : 2;
+  assert.deepEqual(titulos.map(grupo), [...titulos.map(grupo)].sort());
+  assert.deepEqual(datos.alertas.map(alerta => alerta.id), ordenOriginal);
+});
+
+test("el respaldo y el desglose usan tablas compactas al ancho del bloque", () => {
+  const presupuesto = adaptarDatosReporte(resultadoAlertasNoviembre2026).alertas
+    .find((alerta) => alerta.tipo === "PRESUPUESTO_EXCEDIDO");
+  assert.ok(presupuesto);
+  const tablas: Array<{ encabezados: string[]; filas: (string | number)[][];
+    ancho: number; x: number; indexable?: boolean; mostrarLeyenda?: boolean }> = [];
+  const doc = new jsPDF({ unit: "mm", format: "a4" });
+  AlertasVisualPDF.render(doc, { alertas: [{ ...presupuesto, repostajes: [] }],
+    periodo: { inicio: "2026-11-01", fin: "2026-11-30" },
+    startY: 20, marginX: 16, contentWidth: 178, bottomY: 280,
+    onTable: (tabla, startY, x, ancho) => {
+      tablas.push({ ...tabla, x, ancho });
+      return { endY: startY + 7 * (tabla.filas.length + 1), paginasAgregadas: 0 };
+    } });
+  assert.deepEqual(tablas.map((tabla) => tabla.encabezados),
+    [["Placa", "Gasto", "Repostajes"], ["Dato", "Valor"]]);
+  assert.ok(tablas.every((tabla) => tabla.x === 31 && tabla.ancho === 160
+    && tabla.indexable === false && tabla.mostrarLeyenda === false));
+  assert.equal(tablas[1].filas.filter((fila) => fila[0] === "Presupuesto").length, 1);
 });
 
 test("muestra estado vacío y tolera campos opcionales ausentes", () => {

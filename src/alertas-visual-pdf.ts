@@ -20,6 +20,7 @@ export type OpcionesAlertasVisual = {
   bottomY?: number;
   theme?: Partial<TemaAlertasVisual>;
   onNewPage?: () => number;
+  onAlertTitle?: (titulo: string) => string;
   onTable?: (tabla: Tabla, startY: number, x: number, ancho: number) => ResultadoAlertasVisual;
 };
 
@@ -111,6 +112,28 @@ function tablaRepostajes(refs: readonly RepostajeNormalizado[]): Tabla {
   };
 }
 
+function tablaDatos(filas: string[][]): Tabla {
+  return { encabezados: ["Dato", "Valor"], filas,
+    mostrarLeyenda: false, indexable: false,
+    paddingCelda: 1, altoMinimoFila: 6,
+    estilo: { tamano: 7.5 }, estiloEncabezado: { tamano: 7.5 } };
+}
+
+function tablaDesglose(desglose: Record<string, unknown>): Tabla {
+  return { encabezados: ["Placa", "Gasto", "Repostajes"],
+    filas: Object.entries(desglose).map(([placa, item]) => {
+      const datos = item && typeof item === "object" && !Array.isArray(item)
+        ? item as Record<string, unknown> : {};
+      return [placa,
+        typeof datos.gasto === "number" ? dinero(datos.gasto) : "No informado",
+        datos.cantidadRepostajes === undefined ? "No informado"
+          : valorDetalle("cantidadRepostajes", datos.cantidadRepostajes)];
+    }),
+    mostrarLeyenda: false, indexable: false,
+    paddingCelda: 1, altoMinimoFila: 6,
+    estilo: { tamano: 7.5 }, estiloEncabezado: { tamano: 7.5 } };
+}
+
 function altoFilaTabla(doc: jsPDF, tabla: Tabla, fila: readonly (string | number)[], ancho: number,
   fuente: string, encabezado: boolean): number {
   const padding = tabla.paddingCelda ?? 2;
@@ -159,19 +182,28 @@ export class AlertasVisualPDF {
       return { endY: y + 18, paginasAgregadas };
     }
 
-    for (const alerta of opciones.alertas) {
+    const ordenColor = (alerta: AlertaVisualNormalizada) =>
+      alerta.color[0] === 177 && alerta.color[1] === 56 ? 0
+        : alerta.color[0] === 178 && alerta.color[1] === 132 ? 1 : 2;
+    const alertasOrdenadas = opciones.alertas.map((alerta, indice) => ({ alerta, indice }))
+      .sort((a, b) => ordenColor(a.alerta) - ordenColor(b.alerta) || a.indice - b.indice);
+    for (const { alerta } of alertasOrdenadas) {
       const lineas = AlertasVisualPDF.prepararLineas(doc, alerta, opciones.contentWidth - 18,
         tema, opciones.enlaceHoja);
       const altoTotal = 14 + lineas.reduce((suma, linea) => suma + linea.alto, 0) + 6;
       const capacidadPagina = bottomY - opciones.startY - 13;
       if (altoTotal <= capacidadPagina && y + altoTotal > bottomY) nuevaPagina();
-      if (y + 18 > bottomY) nuevaPagina();
-      AlertasVisualPDF.dibujarCabecera(doc, alerta, opciones.marginX, y, opciones.contentWidth, tema, false);
+      if (y + Math.min(altoTotal, 38) > bottomY) nuevaPagina();
+      const titulo = opciones.onAlertTitle?.(alerta.titulo) ?? alerta.titulo;
+      AlertasVisualPDF.dibujarCabecera(doc, alerta, opciones.marginX, y, opciones.contentWidth, tema, false, titulo);
       y += 14;
-      for (const linea of lineas) {
-        if (y + linea.alto + 3 > bottomY) {
+      for (const [indice, linea] of lineas.entries()) {
+        const siguiente = lineas[indice + 1];
+        const reservaSubtitulo = linea.tipo === "subtitulo" && siguiente?.tipo === "tabla"
+          ? Math.min(siguiente.alto, bottomY - opciones.startY - 18) : 0;
+        if (y + linea.alto + reservaSubtitulo + 3 > bottomY) {
           nuevaPagina();
-          AlertasVisualPDF.dibujarCabecera(doc, alerta, opciones.marginX, y, opciones.contentWidth, tema, true);
+          AlertasVisualPDF.dibujarCabecera(doc, alerta, opciones.marginX, y, opciones.contentWidth, tema, true, titulo);
           y += 14;
         }
         if (linea.tipo === "tabla" && linea.tabla) {
@@ -182,7 +214,7 @@ export class AlertasVisualPDF {
               y, opciones.contentWidth - 18, bottomY, tema, () => {
                 nuevaPagina();
                 AlertasVisualPDF.dibujarCabecera(doc, alerta, opciones.marginX, y,
-                  opciones.contentWidth, tema, true);
+                  opciones.contentWidth, tema, true, titulo);
                 y += 14;
                 return y;
               });
@@ -226,17 +258,6 @@ export class AlertasVisualPDF {
         lineas.push({ texto: fragmento, tipo, alto, tamano });
       }
     };
-    const agregarDato = (etiqueta: string, valor: string) => {
-      doc.setFont(tema.fuente, "normal");
-      doc.setFontSize(8.5);
-      const anchoEtiqueta = ancho * 0.55;
-      const etiquetas = doc.splitTextToSize(etiqueta, anchoEtiqueta - 3) as string[];
-      const valores = doc.splitTextToSize(valor, ancho - anchoEtiqueta) as string[];
-      for (let i = 0; i < Math.max(etiquetas.length, valores.length); i++) {
-        lineas.push({ texto: etiquetas[i] ?? "", valor: valores[i] ?? "", tipo: "dato",
-          alto: 4.5, tamano: 8.5 });
-      }
-    };
     if (alerta.descripcion.trim()) agregar(fechaVisible(alerta.descripcion), "descripcion", 9, 5);
     const contexto = [alerta.fecha ? fechaVisible(alerta.fecha) : null,
       horaVisible(alerta.hora), alerta.placa, alerta.empleado].filter(Boolean).join("  ·  ");
@@ -267,25 +288,27 @@ export class AlertasVisualPDF {
       lineas.push({ texto: "", tipo: "tabla", alto: altoTabla(doc, tabla, ancho, tema.fuente) + 4,
         tamano: 6.8, tabla });
     }
-    const detalles = Object.entries(alerta.detalles).filter(([clave]) =>
+    const desglose = alerta.detalles.desglosePorPlaca;
+    if (desglose && typeof desglose === "object" && !Array.isArray(desglose)
+      && Object.keys(desglose).length) {
+      agregar("DESGLOSE POR VEHÍCULO", "subtitulo", 7.5, 5.5);
+      const tabla = tablaDesglose(desglose as Record<string, unknown>);
+      lineas.push({ texto: "", tipo: "tabla", alto: altoTabla(doc, tabla, ancho, tema.fuente) + 4,
+        tamano: 7.5, tabla });
+    }
+    const detalles = Object.entries(alerta.detalles).filter(([clave, valor]) =>
       !(clave === "referenciasRegistros" && alerta.repostajes.length > 0)
-      && !["repostajesAnteriores", "enlaceHoja", "urlHoja"].includes(clave)
+      && !["repostajesAnteriores", "enlaceHoja", "urlHoja", "desglosePorPlaca"].includes(clave)
+      && !(clave === "presupuestoConfigurado" && valor === alerta.detalles.presupuesto)
       && !(alerta.tipo === "KILOMETRAJE_EXCEDIDO"
         && (clave === "limiteMinimo" || clave === "limiteMaximo")));
-    if (detalles.length) agregar("DATOS DE RESPALDO", "subtitulo", 7.5, 5.5);
-    for (const [clave, valor] of detalles) {
-      if (clave === "desglosePorPlaca" && valor && typeof valor === "object" && !Array.isArray(valor)) {
-        agregarDato("Desglose por vehículo", "");
-        for (const [placa, item] of Object.entries(valor)) {
-          if (item && typeof item === "object") {
-            const registro = item as Record<string, unknown>;
-            const partes = [typeof registro.gasto === "number" ? dinero(registro.gasto) : null,
-              registro.cantidadRepostajes !== undefined ? `${registro.cantidadRepostajes} repostajes` : null]
-              .filter(Boolean).join(" · ");
-            agregarDato(placa, partes || JSON.stringify(item));
-          } else agregarDato(placa, String(item));
-        }
-      } else agregarDato(etiquetaDetalle(clave), valorDetalle(clave, valor));
+    if (detalles.length) {
+      agregar("DATOS DE RESPALDO", "subtitulo", 7.5, 5.5);
+      const tabla = tablaDatos(detalles.map(([clave, valor]) => [
+        clave === "presupuestoConfigurado" && alerta.detalles.presupuesto !== undefined
+          ? "Presupuesto configurado" : etiquetaDetalle(clave), valorDetalle(clave, valor)]));
+      lineas.push({ texto: "", tipo: "tabla", alto: altoTabla(doc, tabla, ancho, tema.fuente) + 4,
+        tamano: 7.5, tabla });
     }
     if (alerta.origen) {
       agregar("FUENTE", "subtitulo", 7.5, 5.5);
@@ -299,14 +322,15 @@ export class AlertasVisualPDF {
   }
 
   private static dibujarCabecera(doc: jsPDF, alerta: AlertaVisualNormalizada,
-    x: number, y: number, ancho: number, tema: TemaAlertasVisual, continuacion: boolean): void {
+    x: number, y: number, ancho: number, tema: TemaAlertasVisual, continuacion: boolean,
+    titulo = alerta.titulo): void {
     doc.setFillColor(...alerta.color);
     doc.rect(x, y, 1.2, 11, "F");
     AlertasVisualPDF.dibujarIcono(doc, alerta.icono, x + 6, y + 5.3, alerta.color);
     doc.setFont(tema.fuente, "bold");
     doc.setFontSize(10.5);
     doc.setTextColor(...tema.primario);
-    doc.text(`${alerta.titulo}${continuacion ? " (continuación)" : ""}`, x + 15, y + 6.5);
+    doc.text(`${titulo}${continuacion ? " (continuación)" : ""}`, x + 15, y + 6.5);
   }
 
   private static dibujarLinea(doc: jsPDF, linea: LineaVisual,

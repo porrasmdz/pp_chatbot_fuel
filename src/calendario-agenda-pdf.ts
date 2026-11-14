@@ -61,6 +61,7 @@ export type OpcionesCalendarioAgenda = {
 };
 
 export type ResultadoAgenda = { endY: number; paginasAgregadas: number };
+export const ALTO_MINICALENDARIO = 68;
 
 type LineaAgenda = { tipo: "evento" | "identidad" | "detalle" | "alerta" | "vacia"; texto: string; valor?: string };
 
@@ -77,7 +78,7 @@ const TEMA_PREDETERMINADO: TemaAgenda = {
 const ALTO_MINIMO_DIA = 45;
 const ALTO_CABECERA_DIA = 11;
 const ALTO_RENGLON = 4.5;
-const ESPACIO_DIAS = 5;
+const ESPACIO_DIAS = 8;
 const ESPACIO_COLUMNAS = 6;
 
 /** Dibuja una agenda editorial en una instancia jsPDF existente. No obtiene ni modifica datos. */
@@ -106,7 +107,7 @@ export class CalendarioAgendaPDF {
     const tema = { ...TEMA_PREDETERMINADO, ...opciones.theme };
     const bottomY = opciones.bottomY ?? doc.internal.pageSize.getHeight() - 16;
     if (opciones.contentWidth <= 2 * ESPACIO_COLUMNAS + 70
-      || bottomY - opciones.startY < 58 * opciones.contentWidth / 112 + ALTO_MINIMO_DIA) {
+      || bottomY - opciones.startY < ALTO_MINICALENDARIO * opciones.contentWidth / 112 + ALTO_MINIMO_DIA) {
       throw new Error("Área insuficiente para la agenda mensual");
     }
     const diasPorNumero = new Map<number, DiaAgenda>();
@@ -212,7 +213,7 @@ export class CalendarioAgendaPDF {
       const columna = posicion % 7;
       const fila = Math.floor(posicion / 7);
       const cx = xDias + (columna + 0.5) * paso;
-      const cy = y + (23 + fila * 5) * escala;
+      const cy = y + (23 + fila * 7) * escala;
       const esHoy = hoy.getFullYear() === anio && hoy.getMonth() + 1 === mes && hoy.getDate() === numero;
       doc.setTextColor(...(esHoy ? tema.hoy : tema.primario));
       doc.setFont(tema.fuente, esHoy ? "bold" : "normal");
@@ -223,7 +224,7 @@ export class CalendarioAgendaPDF {
         doc.circle(cx, cy + 1.8 * escala, 0.55 * escala, "F");
       }
     }
-    return y + 58 * escala;
+    return y + ALTO_MINICALENDARIO * escala;
   }
 
   private static prepararLineas(doc: jsPDF, dia: DiaAgenda | undefined,

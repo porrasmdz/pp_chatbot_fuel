@@ -39,7 +39,7 @@ const resultado = AlertasVisualPDF.render(doc, {
 
 Para reutilizar la tabla de `ReportesPdfService` en los repostajes vinculados, la integración de la plantilla pasa un callback `onTable`. La tabla se crea con `mostrarLeyenda: false` e `indexable: false`; cuando se usa el componente directamente sin callback, se dibuja la misma estructura sobre el documento jsPDF recibido.
 
-Los repostajes involucrados usan la misma tabla compacta, ordenada cronológicamente. En los datos de respaldo, las etiquetas quedan en la columna izquierda y los valores alineados en la derecha.
+Los repostajes involucrados usan la misma tabla compacta, ordenada cronológicamente. «Datos de respaldo» usa una tabla de dos columnas (dato y valor), y «Desglose por vehículo» una de tres (placa, gasto y repostajes). Ambas ocupan el ancho del bloque de alerta, sin leyenda ni entrada en el índice. El presupuesto idéntico que llega en dos campos se muestra una sola vez.
 
 La tabla admite `paddingCelda` y `altoMinimoFila` por componente. La tabla de repostaje usa valores compactos y fuente de 6,8 pt. Las fechas se presentan como `dd/mm/aaaa` y las horas en formato de 24 horas `HH:MM`, sin cambiar los valores normalizados.
 

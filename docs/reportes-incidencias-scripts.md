@@ -30,6 +30,10 @@ Si `alertas.length` es cero y la consulta está completa, se informa el período
 
 La portada utiliza una variante alineada a la izquierda, con título según el tipo de reporte, período en español y fecha de emisión. La configuración predeterminada de las demás portadas sigue centrada. La agenda dibuja solo los días consultados; `AlertasService` calcula las alertas para el rango completo solicitado. El orquestador no filtra alertas mensuales para obtener reportes diarios o semanales ni prorratea presupuestos.
 
+El contenido y el índice siguen este orden, con numeración romana: **I. Indicadores, II. Alertas, III. Calendario**. El encabezado corporativo se repite cuando cualquiera de las tres secciones continúa en otra página.
+
+Dentro de cada sección, los títulos de segundo nivel se numeran desde `1.` y aparecen en la tabla de contenidos con sangría: apartados de indicadores, incidencias y agenda de cada mes. Las incidencias se muestran primero en rojo, luego en ámbar y finalmente los demás colores, sin alterar el JSON recibido. Las filas de números del calendario pequeño tienen mayor separación vertical.
+
 La salida de `AlertasService` incluye `repostajesAnteriores` para cada pico, obtenidos de los cinco registros previos de la misma placa en Matriz. Si no están los cinco registros, informa un error de conciliación y el orquestador no genera el reporte.
 
 ## Pruebas

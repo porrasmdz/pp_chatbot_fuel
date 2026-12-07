@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { WAMessage } from "@whiskeysockets/baileys";
 import { analyzeImage } from "../src/analyze.ts";
-import { incomingImage, incomingText, whatsappSentAt } from "../src/index.ts";
+import { incomingImage, incomingText, shouldProcessUpsert, whatsappSentAt } from "../src/index.ts";
 import { analyzeInvoice, facturaLegible } from "../src/invoice.ts";
 import { photoWarningRow, PHOTO_WARNING_HEADERS, readingRow, readingRowForSheets, SHEET_HEADERS } from "../src/sheets.ts";
 import { facturaPocoClara, fotoPocoClara, lecturaConfiable, mensajeRegistroExitoso, pedirFactura } from "../src/templates.ts";
@@ -18,6 +18,15 @@ test("reconoce fotos entrantes de chats privados", () => {
   assert.equal(incomingImage({ ...message, key: { ...message.key, fromMe: true } }), null);
   assert.equal(incomingImage({ ...message, key: { ...message.key, remoteJid: "123@g.us" } }), null);
   assert.equal(whatsappSentAt(message)?.toISOString(), "2026-10-11T02:00:00.000Z");
+});
+
+test("procesa fotos recientes clasificadas como append sin reabrir el historial", () => {
+  const connectedAt = Date.parse("2026-12-07T06:46:11.000Z");
+  const message = (timestamp: number) => ({ messageTimestamp: timestamp } as WAMessage);
+  assert.equal(shouldProcessUpsert("append", message(connectedAt / 1000 + 2), connectedAt), true);
+  assert.equal(shouldProcessUpsert("append", message(connectedAt / 1000 - 600), connectedAt), false);
+  assert.equal(shouldProcessUpsert("append", message(connectedAt / 1000 + 2), 0), false);
+  assert.equal(shouldProcessUpsert("notify", message(connectedAt / 1000 - 600), connectedAt), true);
 });
 
 test("extrae la aclaración de mensajes de texto simples y citados", () => {

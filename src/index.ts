@@ -68,6 +68,12 @@ export function whatsappSentAt(message: WAMessage): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+export function shouldProcessUpsert(type: "notify" | "append", message: WAMessage, connectedAt: number): boolean {
+  if (type === "notify") return true;
+  const sentAt = whatsappSentAt(message)?.getTime();
+  return type === "append" && connectedAt > 0 && sentAt !== undefined && sentAt >= connectedAt - 5_000;
+}
+
 function incomingSender(message: WAMessage): Omit<IncomingImage, "mime"> | null {
   const jid = message.key.remoteJid;
   if (message.key.fromMe || !jid || !(jid.endsWith("@s.whatsapp.net") || jid.endsWith("@lid")) || !message.key.id) return null;
@@ -435,6 +441,9 @@ async function startWhatsApp(): Promise<void> {
 
   async function connect(): Promise<void> {
     let sock: ReturnType<typeof makeWASocket>;
+    let connectedAt = 0;
+    let initialSyncComplete = false;
+    let initialSyncTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       const actual = await fetchLatestWaWebVersion({ timeout: 10_000 });
       if (!actual.isLatest) throw new Error("WhatsApp Web no entregó una versión vigente");
@@ -447,16 +456,26 @@ async function startWhatsApp(): Promise<void> {
     }
     activeSocket = sock;
     sock.ev.on("creds.update", saveCreds);
-    sock.ev.on("connection.update", ({ connection, qr, lastDisconnect }) => {
+    sock.ev.on("connection.update", ({ connection, qr, lastDisconnect, receivedPendingNotifications }) => {
       if (qr) {
         console.log("Escanea este QR en WhatsApp > Dispositivos vinculados > Vincular dispositivo:");
         qrcode.generate(qr, { small: true });
       }
       if (connection === "open") {
         reconnectAttempts = 0;
+        connectedAt = Date.now();
+        initialSyncTimer = setTimeout(() => {
+          if (initialSyncComplete || !sock.ev.isBuffering()) return;
+          if (sock.ev.flush()) console.warn("[WARN] La sincronización inicial de WhatsApp no terminó; se liberaron los mensajes pendientes.");
+        }, 15_000);
         console.log("WhatsApp conectado. Envía una foto del tablero o de la factura desde otro chat privado.");
       }
+      if (receivedPendingNotifications) {
+        initialSyncComplete = true;
+        if (initialSyncTimer) clearTimeout(initialSyncTimer);
+      }
       if (connection === "close") {
+        if (initialSyncTimer) clearTimeout(initialSyncTimer);
         const status = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
         if (status === DisconnectReason.loggedOut) {
           console.error(`Sesión de WhatsApp cerrada. Elimina ${SESSION_DIR} y vuelve a ejecutar para escanear otro QR.`);
@@ -467,8 +486,8 @@ async function startWhatsApp(): Promise<void> {
       }
     });
     sock.ev.on("messages.upsert", ({ messages, type }) => {
-      if (type !== "notify") return;
       for (const message of messages) {
+        if (!shouldProcessUpsert(type, message, connectedAt)) continue;
         const sender = incomingSender(message);
         if (!sender) continue;
         const key = `${sender.remitenteJid}:${sender.id}`;

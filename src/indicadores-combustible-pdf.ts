@@ -111,11 +111,15 @@ export class IndicadoresCombustiblePDF {
     ]);
     escribir("El rendimiento es una aproximación sobre el promedio de todos los galones repostados.", 7.3);
 
-    const agregarGrafico = (titulo: string, config: ChartConfiguration, altoPx = 350) => {
-      const alto = altoPx * ancho / 1000;
-      reservar(alto + 15);
-      subtitulo(titulo, !titulo.includes("(continuación)"));
-      const imagen = opciones.renderChart(config, 1000, altoPx);
+    const agregarGrafico = (titulo: string, config: ChartConfiguration, anchoPx: number, altoPx: number) => {
+      const altoDeseado = altoPx * ancho / anchoPx;
+      const altoMaximo = bottom - opciones.startY - 22;
+      if (y + Math.min(altoDeseado, altoMaximo) + 17 > bottom) pagina();
+      subtitulo(titulo);
+      const alto = Math.min(altoDeseado, bottom - y - 5);
+      if (alto <= 0) throw new Error(`No hay espacio para el gráfico ${titulo}`);
+      const altoLienzo = Math.max(1, Math.round(alto * anchoPx / ancho));
+      const imagen = opciones.renderChart(config, anchoPx, altoLienzo);
       doc.addImage(imagen, "PNG", x, y, ancho, alto);
       y += alto + 5;
       graficos++;
@@ -131,21 +135,26 @@ export class IndicadoresCombustiblePDF {
         escribir(`Sin datos suficientes para graficar ${titulo.toLocaleLowerCase("es")}.`, 8);
         return;
       }
-      for (let i = 0; i < vehiculos.length; i += 8) {
-        const grupo = vehiculos.slice(i, i + 8);
-        const config: ChartConfiguration<"line"> = { type: "line", data: {
-          labels: fechas.map(f => fecha(f).slice(0, 5)),
-          datasets: grupo.map((v, indice) => ({ label: v.placa,
-            data: fechas.map(f => v.serieDiaria.find(p => p.fecha === f)?.[campo] ?? null),
-            borderColor: paleta[indice], backgroundColor: paleta[indice],
-            spanGaps: false, tension: 0, pointRadius: 2, borderWidth: 2 })) },
-          options: { responsive: false, animation: false,
-            plugins: { legend: { position: "bottom", labels: { font: { size: 12 } } } },
-            scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 12 } },
-              y: { beginAtZero: true, title: { display: true,
-                text: campo === "kmPorGalon" ? "km/gal" : "$/km" } } } } };
-        agregarGrafico(i === 0 ? titulo : `${titulo} (continuación)`, config);
-      }
+      const anchoPx = 1000;
+      const tamanoLeyenda = 12;
+      const anchoLeyendas = vehiculos.reduce((total, v) => total + v.placa.length * tamanoLeyenda * 0.65 + 42, 0);
+      const filasLeyenda = Math.max(1, Math.ceil(anchoLeyendas / (anchoPx - 80)));
+      const altoPx = Math.round((55 + filasLeyenda * 5.2) * anchoPx / ancho);
+      const config: ChartConfiguration<"line"> = { type: "line", data: {
+        labels: fechas.map(f => fecha(f).slice(0, 5)),
+        datasets: vehiculos.map((v, indice) => ({ label: v.placa,
+          data: fechas.map(f => v.serieDiaria.find(p => p.fecha === f)?.[campo] ?? null),
+          borderColor: indice < paleta.length ? paleta[indice] : `hsl(${Math.round((indice * 137.508) % 360)}, 48%, 40%)`,
+          backgroundColor: indice < paleta.length ? paleta[indice] : `hsl(${Math.round((indice * 137.508) % 360)}, 48%, 40%)`,
+          spanGaps: false, tension: 0, pointRadius: 2, borderWidth: 2 })) },
+        options: { responsive: false, animation: false,
+          plugins: { legend: { position: "bottom", labels: { font: { size: tamanoLeyenda }, padding: 12,
+            boxWidth: 13 } } },
+          scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 16, autoSkip: true,
+            maxRotation: 0 } },
+            y: { beginAtZero: true, title: { display: true,
+              text: campo === "kmPorGalon" ? "km/gal" : "$/km" } } } } };
+      agregarGrafico(titulo, config, anchoPx, altoPx);
     };
     graficarLineas("Rendimiento estimado por vehículo (km/gal)", "kmPorGalon");
     graficarLineas("Costo por kilómetro por vehículo ($/km)", "costoPorKm");
@@ -158,31 +167,30 @@ export class IndicadoresCombustiblePDF {
         escribir(`No hay datos suficientes para calcular ${titulo.toLocaleLowerCase("es")}.`, 8);
         return;
       }
-      for (let i = 0; i < puntos.length; i += 15) {
-        const grupo = puntos.slice(i, i + 15);
-        const config: ChartConfiguration<"bar"> = { type: "bar", data: {
-          labels: grupo.map(p => fecha(p.fecha).slice(0, 5)),
-          datasets: [{ data: grupo.map(p => p[campo]), backgroundColor: color,
+      const anchoPx = 1000;
+      const config: ChartConfiguration<"bar"> = { type: "bar", data: {
+          labels: puntos.map(p => fecha(p.fecha).slice(0, 5)),
+          datasets: [{ data: puntos.map(p => p[campo]), backgroundColor: color,
             borderRadius: 2, maxBarThickness: 32 }] },
           options: { responsive: false, animation: false,
             layout: { padding: { top: 20, right: 10 } },
             plugins: { legend: { display: false }, tooltip: { enabled: false } },
-            scales: { x: { grid: { display: false }, ticks: { font: { size: 11 } } },
+            scales: { x: { grid: { display: false }, ticks: { font: { size: 11 },
+              autoSkip: true, maxTicksLimit: 20, maxRotation: 0 } },
               y: { beginAtZero: true, title: { display: true,
                 text: campo === "kmPorGalon" ? "km/gal" : "$/km" } } } },
           plugins: [{ id: "valor-promedio", afterDatasetsDraw(chart) {
             const ctx = chart.ctx;
             ctx.save(); ctx.fillStyle = "#273548"; ctx.font = "11px Arial";
             for (const [indice, barra] of chart.getDatasetMeta(0).data.entries()) {
-              const n = grupo[indice][campo];
+              const n = puntos[indice][campo];
               if (n !== null) ctx.fillText(campo === "costoPorKm" ? MONEDA.format(n) : ES.format(n),
                 barra.x - 10, barra.y - 6);
             }
             ctx.restore();
           } }],
         };
-        agregarGrafico(i === 0 ? titulo : `${titulo} (continuación)`, config, 320);
-      }
+      agregarGrafico(titulo, config, anchoPx, 320);
     };
     graficarPromedioDiario("Evolución del rendimiento promedio diario (km/gal)", "kmPorGalon", "#265c82");
     graficarPromedioDiario("Evolución del costo promedio diario ($/km)", "costoPorKm", "#ae6f2d");

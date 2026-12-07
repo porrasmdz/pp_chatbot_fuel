@@ -4,7 +4,7 @@ import type { WAMessage } from "@whiskeysockets/baileys";
 import { analyzeImage } from "../src/analyze.ts";
 import { incomingImage, incomingText, whatsappSentAt } from "../src/index.ts";
 import { analyzeInvoice, facturaLegible } from "../src/invoice.ts";
-import { photoWarningRow, PHOTO_WARNING_HEADERS, readingRow, SHEET_HEADERS } from "../src/sheets.ts";
+import { photoWarningRow, PHOTO_WARNING_HEADERS, readingRow, readingRowForSheets, SHEET_HEADERS } from "../src/sheets.ts";
 import { facturaPocoClara, fotoPocoClara, lecturaConfiable, mensajeRegistroExitoso, pedirFactura } from "../src/templates.ts";
 import { dashboardIssues, invoiceIssues, validationMessage } from "../src/validation.ts";
 
@@ -64,6 +64,30 @@ test("ordena las diecisiete columnas según su origen", () => {
     reading: { nitidez_pct: 95, confianza_lectura_pct: 90, kilometraje_km: 189350, confianza_kilometraje_pct: 87, gasolina_estado: "reserva", gasolina_porcentaje_aproximado: 10, observaciones: "Visible" },
     invoice: { es_factura: true, nitidez_pct: 95, confianza_lectura_pct: 90, galones: 10, cantidad: 10, valor_recarga: 25, tipo_combustible: "Extra", precio_por_galon: 2.5, placa: "ABC1234", ruc_estacion: "1234567890001", estacion_servicio: "Estación Centro", numero_factura: "001-001-000000123", fecha_factura: "2026-10-11", hora_factura: "14:30", subtotal: 22.32, iva: 2.68 },
   }), ["593999999999", 189350, "reserva (10%)", "2026-10-10", "21:00:00", 2.5, 10, "Extra", 25, "ABC1234", "1234567890001", "Estación Centro", "001-001-000000123", "2026-10-11", "14:30", 22.32, 2.68]);
+});
+
+test("escribe fechas de Matriz como valores de fecha y conserva los otros datos", () => {
+  const input = {
+    phone: "593999999999", jid: "593999999999@s.whatsapp.net",
+    sentAt: new Date("2026-11-13T17:00:00.000Z"),
+    reading: { nitidez_pct: 95, confianza_lectura_pct: 90, kilometraje_km: 14000,
+      confianza_kilometraje_pct: 95, gasolina_estado: "normal" as const,
+      gasolina_porcentaje_aproximado: null, observaciones: "" },
+    invoice: { es_factura: true, nitidez_pct: 95, confianza_lectura_pct: 90, galones: 10,
+      cantidad: 10, valor_recarga: 180, tipo_combustible: "Extra", precio_por_galon: 2.5,
+      placa: "TEST-001", ruc_estacion: "1234567890001", estacion_servicio: "ESTACIÓN QA",
+      numero_factura: "TEST-001-000006", fecha_factura: "2026-11-13", hora_factura: "12:00",
+      subtotal: 160, iva: 20 },
+  };
+  const raw = readingRow(input);
+  const sheets = readingRowForSheets(input);
+  assert.equal(raw[3], "2026-11-13");
+  assert.equal(raw[13], "2026-11-13");
+  assert.equal(sheets[3], 46339);
+  assert.equal(sheets[13], 46339);
+  assert.deepEqual(sheets.map((value, index) => index === 3 || index === 13 ? raw[index] : value), raw);
+  assert.deepEqual(readingRow(input), raw);
+  assert.throws(() => readingRowForSheets({ ...input, invoice: { ...input.invoice, fecha_factura: "2026-02-30" } }), /Fecha inválida/);
 });
 
 test("confirma el envío exitoso sin incluir datos del registro", () => {

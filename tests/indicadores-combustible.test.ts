@@ -112,7 +112,7 @@ test("la plantilla reutiliza Chart.js para incorporar los gráficos reales", () 
   assert.ok(pdf.toString("latin1").includes("Km inicial"));
 });
 
-test("divide gráficos de numerosos vehículos sin salir del área de la página", () => {
+test("mantiene cada gráfico completo con numerosos vehículos y fechas", () => {
   const datos = calcularIndicadoresCombustible(fuentes,
     { inicio: "2026-11-01", fin: "2026-11-13" }, ahora);
   const base = datos.vehiculos[0];
@@ -121,11 +121,26 @@ test("divide gráficos de numerosos vehículos sin salir del área de la página
     costoPorKm: 0.05 + i / 1000, tendencia: [] }));
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const png = createCanvas(100, 40).toBuffer("image/png");
+  const configuraciones: Array<{ config: any; anchoPx: number; altoPx: number }> = [];
   const resultado = IndicadoresCombustiblePDF.render(doc, {
     datos, startY: 25, marginX: 16, contentWidth: 178, bottomY: 260,
-    renderChart: () => png,
+    renderChart: (config, anchoPx, altoPx) => {
+      configuraciones.push({ config, anchoPx, altoPx });
+      return png;
+    },
   });
-  assert.equal(resultado.graficos, 8);
+  assert.equal(resultado.graficos, 4);
+  assert.equal(configuraciones.length, 4);
+  for (const grafico of configuraciones.slice(0, 2)) {
+    assert.equal(grafico.config.type, "line");
+    assert.equal(grafico.config.data.datasets.length, 20);
+    assert.ok(grafico.altoPx > 300);
+  }
+  for (const grafico of configuraciones.slice(2)) {
+    assert.equal(grafico.config.type, "bar");
+    assert.equal(grafico.config.data.datasets.length, 1);
+    assert.equal(grafico.config.data.labels.length, datos.promediosDiarios.length);
+  }
   assert.ok(resultado.paginasAgregadas >= 2);
   assert.equal(doc.getNumberOfPages(), resultado.paginasAgregadas + 1);
 });

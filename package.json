@@ -21,6 +21,7 @@
     "google-auth-library": "^11.2.0",
     "googleapis": "^185.0.0",
     "jspdf": "^4.2.1",
+    "nodemailer": "^10.6.3",
     "qrcode-terminal": "^0.12.0"
   }
 }

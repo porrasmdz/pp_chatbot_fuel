@@ -5,6 +5,7 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   extractMessageContent,
+  fetchLatestWaWebVersion,
   jidDecode,
   useMultiFileAuthState,
   type WAMessage,
@@ -88,6 +89,14 @@ async function startWhatsApp(): Promise<void> {
   const queues = new Map<string, Promise<void>>();
   const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
   let activeSocket: ReturnType<typeof makeWASocket>;
+  let reconnectAttempts = 0;
+
+  function scheduleReconnect(): void {
+    const delay = Math.min(30_000 * 2 ** Math.min(reconnectAttempts, 4), 300_000);
+    reconnectAttempts++;
+    console.log(`Reintentando conexión con WhatsApp en ${delay / 1000} segundos...`);
+    setTimeout(() => { void connect(); }, delay);
+  }
 
   async function logPhotoWarning(jid: string, image: IncomingImage, receivedAt: number, nitidez: number, tipo: string): Promise<void> {
     const input = { nitidez, receivedAt, phone: image.numeroUsuario, jid, tipo };
@@ -193,7 +202,7 @@ async function startWhatsApp(): Promise<void> {
     const dashboardFields = fields.filter(field => field === "KILOMETRAJE" || field === "COMBUSTIBLE");
     const invoiceFields = fields.filter(field => field !== "KILOMETRAJE" && field !== "COMBUSTIBLE");
     const errors = validationMessage(invoiceFields.map(field => `No se ve ${field}`), dashboardFields.map(field => `No se ve ${field}`));
-    const guidance = `Envía los campos indicados en un solo mensaje de texto, uno por línea con formato CAMPO: valor. Tienes 1 minuto. Para COMBUSTIBLE incluye estado y porcentaje (ej.: COMBUSTIBLE: medio 50%). Campos: ${fields.join(", ")}.`;
+    const guidance = `Envía los campos indicados en un solo mensaje de texto, uno por línea, con formato CAMPO: valor.\nTienes 1 minuto.\nPara COMBUSTIBLE indica el estado y el porcentaje de llenado del tanque.\nEjemplo:\nCOMBUSTIBLE: medio 50%\nCampos: ${fields.join(", ")}.`;
     await activeSocket.sendMessage(jid, { text: `${errors}\n${guidance}` });
     clearTimeout(session.timer);
     const deadline = Date.now() + CLARIFICATION_WINDOW_MS;
@@ -424,8 +433,18 @@ async function startWhatsApp(): Promise<void> {
     }
   }
 
-  function connect(): void {
-    const sock = makeWASocket({ auth: state, markOnlineOnConnect: false });
+  async function connect(): Promise<void> {
+    let sock: ReturnType<typeof makeWASocket>;
+    try {
+      const actual = await fetchLatestWaWebVersion({ timeout: 10_000 });
+      if (!actual.isLatest) throw new Error("WhatsApp Web no entregó una versión vigente");
+      console.log(`Versión de WhatsApp Web: ${actual.version.join(".")}`);
+      sock = makeWASocket({ auth: state, version: actual.version, markOnlineOnConnect: false });
+    } catch (error) {
+      console.error("No se pudo iniciar la conexión con WhatsApp:", error instanceof Error ? error.message : "error desconocido");
+      scheduleReconnect();
+      return;
+    }
     activeSocket = sock;
     sock.ev.on("creds.update", saveCreds);
     sock.ev.on("connection.update", ({ connection, qr, lastDisconnect }) => {
@@ -433,15 +452,18 @@ async function startWhatsApp(): Promise<void> {
         console.log("Escanea este QR en WhatsApp > Dispositivos vinculados > Vincular dispositivo:");
         qrcode.generate(qr, { small: true });
       }
-      if (connection === "open") console.log("WhatsApp conectado. Envía una foto del tablero o de la factura desde otro chat privado.");
+      if (connection === "open") {
+        reconnectAttempts = 0;
+        console.log("WhatsApp conectado. Envía una foto del tablero o de la factura desde otro chat privado.");
+      }
       if (connection === "close") {
         const status = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
         if (status === DisconnectReason.loggedOut) {
           console.error(`Sesión de WhatsApp cerrada. Elimina ${SESSION_DIR} y vuelve a ejecutar para escanear otro QR.`);
           return;
         }
-        console.log(`Conexión cerrada (${status ?? "sin código"}). Reconectando...`);
-        setTimeout(connect, 1000);
+        console.log(`Conexión cerrada (${status ?? "sin código"}).`);
+        scheduleReconnect();
       }
     });
     sock.ev.on("messages.upsert", ({ messages, type }) => {
@@ -482,7 +504,7 @@ async function startWhatsApp(): Promise<void> {
     });
   }
 
-  connect();
+  void connect();
 }
 
 async function main(): Promise<void> {

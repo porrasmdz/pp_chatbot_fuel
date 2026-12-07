@@ -86,6 +86,29 @@ export function readingRow(
   ];
 }
 
+// Sheets guarda las fechas como días desde 1899-12-30. RAW conserva el formato
+// existente de la celda, pero requiere un número para que las fórmulas vean una fecha.
+function sheetDateSerial(value: string): number {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) throw new Error(`Fecha inválida para Google Sheets: ${value}`);
+  const [, yearText, monthText, dayText] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() + 1 !== month || date.getUTCDate() !== day) {
+    throw new Error(`Fecha inválida para Google Sheets: ${value}`);
+  }
+  return (date.getTime() - Date.UTC(1899, 11, 30)) / 86_400_000;
+}
+
+export function readingRowForSheets(input: Parameters<typeof readingRow>[0]): Array<string | number> {
+  const row = readingRow(input);
+  row[3] = sheetDateSerial(String(row[3]));
+  if (row[13] !== "") row[13] = sheetDateSerial(String(row[13]));
+  return row;
+}
+
 export function photoWarningRow(input: {
   nitidez: number;
   receivedAt: number;
@@ -131,7 +154,7 @@ export async function appendReading(
     range: `'${safeSheetName}'!A:Q`,
     valueInputOption: "RAW",
     insertDataOption: "OVERWRITE",
-    requestBody: { values: [readingRow(input)] },
+    requestBody: { values: [readingRowForSheets(input)] },
   });
   if (result.data.updates?.updatedRows !== 1) throw new Error("Google Sheets no confirmó la fila agregada");
   return result.data.updates.updatedRange || "fila agregada";

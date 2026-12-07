@@ -21,6 +21,7 @@ function respuestaPara(inicio: string, fin: string) {
 }
 
 const dependenciasPDF = { adaptarDatos: adaptarDatosReporte,
+  enviarCorreo: async () => ({ destinatario: "reportes@example.com" }),
   obtenerIndicadores: async (periodo: { inicio: string; fin: string }) => ({
     periodo, resumen: { kmRecorridos: null, galonesRepostados: null, gastoCombustible: null,
       kmPorGalon: null, costoPorKm: null, vehiculosEvaluados: 0 },
@@ -81,6 +82,7 @@ test("genera PDF diario, semanal y mensual con una sola ruta compartida", async 
       assert.ok(pdf.includes("1. Agenda de NOVIEMBRE de 2026"));
       assert.ok(pdf.includes("1. Repostaje en viernes"));
       assert.ok(logs.some((linea) => linea.startsWith("[OK] Reporte generado:")));
+      assert.ok(logs.includes("[OK] Correo enviado a reportes@example.com."));
     }
   } finally {
     await rm(carpeta, { recursive: true, force: true });
@@ -95,18 +97,36 @@ test("sin alertas no adapta, no crea PDF y conserva un archivo anterior", async 
     const entrada = respuestaPara("2026-11-14", "2026-11-14");
     let preparoDatos = false;
     let consultoIndicadores = false;
+    let envioCorreo = false;
     const logs: string[] = [];
     const estado = await generarReporteIncidencias({ tipoReporte: "diario",
       fechaInicio: "2026-11-14", fechaFin: "2026-11-14", rutaSalida: ruta,
       dependencias: { obtenerAlertas: async () => entrada,
+        enviarCorreo: async () => { envioCorreo = true; throw new Error("No debe ejecutarse"); },
         obtenerIndicadores: async () => { consultoIndicadores = true; throw new Error("No debe ejecutarse"); },
         adaptarDatos: () => { preparoDatos = true; throw new Error("No debe ejecutarse"); } },
       log: (mensaje: string) => logs.push(mensaje) });
     assert.equal(estado.generado, false);
     assert.equal(preparoDatos, false);
     assert.equal(consultoIndicadores, false);
+    assert.equal(envioCorreo, false);
     assert.equal((await readFile(ruta, "utf8")), "PDF ANTERIOR");
     assert.ok(logs.includes("[INFO] No se generó ningún PDF."));
+  } finally {
+    await rm(carpeta, { recursive: true, force: true });
+  }
+});
+
+test("si falla el correo, conserva el PDF y comunica el fallo", async () => {
+  const carpeta = await mkdtemp(join(tmpdir(), "global-crops-correo-fallido-"));
+  try {
+    const ruta = join(carpeta, "reporte-diario.pdf");
+    await assert.rejects(generarReporteIncidencias({ tipoReporte: "diario",
+      fechaInicio: "2026-11-13", fechaFin: "2026-11-13", rutaSalida: ruta,
+      dependencias: { ...dependenciasPDF, obtenerAlertas: async () => respuestaPara("2026-11-13", "2026-11-13"),
+        enviarCorreo: async () => { throw new Error("SMTP no disponible"); } },
+      log: () => {} }), /PDF se guardó.*no se pudo enviar por correo/);
+    assert.ok((await readFile(ruta)).subarray(0, 4).equals(Buffer.from("%PDF")));
   } finally {
     await rm(carpeta, { recursive: true, force: true });
   }

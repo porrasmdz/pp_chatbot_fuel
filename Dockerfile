@@ -17,5 +17,7 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY scripts/real_tests/probar-alertas.js ./scripts/real_tests/probar-alertas.js
 COPY scripts/reintentar-respaldos.js ./scripts/reintentar-respaldos.js
+COPY scripts/reporte-incidencias.js scripts/reporte-email.js ./scripts/
+COPY scripts/generar-reporte-del-dia.js scripts/generar-reporte-semanal.js scripts/generar-reporte-mensual.js ./scripts/
 
 CMD ["node", "dist/index.js"]

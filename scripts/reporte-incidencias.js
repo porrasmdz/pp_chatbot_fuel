@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { enviarReportePorCorreo } from "./reporte-email.js";
 
 const RAIZ = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ZONA = "America/Guayaquil";
@@ -234,6 +235,14 @@ export async function generarReporteIncidencias({ tipoReporte, fechaInicio, fech
   await mkdir(dirname(salida), { recursive: true });
   await writeFile(salida, pdf);
   log(`[OK] Reporte generado: ${rutaSalida ?? `output/${nombreArchivo(tipoReporte, periodo)}`}`);
+  log("[INFO] Enviando reporte por correo...");
+  try {
+    const enviarCorreo = dependencias.enviarCorreo ?? enviarReportePorCorreo;
+    const envio = await enviarCorreo({ tipoReporte, periodo, rutaSalida: salida });
+    log(`[OK] Correo enviado a ${envio.destinatario}.`);
+  } catch (error) {
+    throw new Error(`El PDF se guardó en ${salida}, pero no se pudo enviar por correo.`, { cause: error });
+  }
   return { generado: true, ruta: salida, cantidadAlertas: resultado.alertas.length };
 }
 

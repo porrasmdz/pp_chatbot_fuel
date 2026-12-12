@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "postinstall": "node scripts/patch-baileys-offline.js",
     "dev": "node --env-file=.env --import tsx src/index.ts",
     "build": "tsc",
     "start": "node --env-file=.env dist/index.js",

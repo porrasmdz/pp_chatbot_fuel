@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { DashboardReading } from "../src/analyze.ts";
 import { applyClarification, fieldsToClarify } from "../src/clarification.ts";
 import type { InvoiceReading } from "../src/invoice.ts";
-import { photoWarningRow } from "../src/sheets.ts";
+import { MAX_RETRY_HEADERS, maxRetryRow, photoWarningRow } from "../src/sheets.ts";
 
 const reading: DashboardReading = {
   nitidez_pct: 70, confianza_lectura_pct: 60,
@@ -56,4 +56,14 @@ test("acepta un valor sin etiqueta cuando solo se solicita un campo", () => {
 test("la aclaración cabe en el registro existente de FOTOS_SIN_NITIDEZ", () => {
   const row = photoWarningRow({ nitidez: 80, receivedAt: Date.parse("2026-11-13T15:00:00Z"), phone: "593999999999", jid: "593999999999@s.whatsapp.net", tipo: "FACTURA - ACLARACIÓN DEL USUARIO: PLACA: ABC1234" });
   assert.equal(row[4], "FACTURA - ACLARACIÓN DEL USUARIO: PLACA: ABC1234");
+});
+
+test("REINTENTOS_MAX conserva el último error comunicado y el texto final", () => {
+  assert.deepEqual(MAX_RETRY_HEADERS, ["FECHA", "HORA", "TELF", "ÚLTIMO ERROR ENVIADO", "CAMPOS SOLICITADOS", "ÚLTIMO TEXTO RECIBIDO"]);
+  assert.deepEqual(maxRetryRow({
+    receivedAt: Date.parse("2026-11-13T15:00:00Z"),
+    phone: "593999999999", jid: "593999999999@s.whatsapp.net",
+    lastErrorSent: "Falta PLACA.\nCorrige y envía todos los campos solicitados antes de que termine el tiempo.",
+    fields: ["KILOMETRAJE", "PLACA"], lastText: "PLACA ABC1234",
+  }), ["2026-11-13", "10:00:00", "593999999999", "Falta PLACA.\nCorrige y envía todos los campos solicitados antes de que termine el tiempo.", "KILOMETRAJE, PLACA", "PLACA ABC1234"]);
 });

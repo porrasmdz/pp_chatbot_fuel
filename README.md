@@ -186,7 +186,7 @@ El registro de Matriz permanece aunque Drive falle. Si cambias la relación de u
 
 ## Aclaración de campos por mensaje
 
-Si ya llegaron las fotos de tablero y factura, ambas tienen nitidez de al menos 30 % y algún campo obligatorio no se pudo leer, el bot muestra esos campos y abre una ventana de **1 minuto**. Responde con **un solo mensaje de texto**, un campo por línea y con el formato `CAMPO: valor`. Usa los nombres que te envía el bot; por ejemplo:
+Si ya llegaron las fotos de tablero y factura, ambas tienen nitidez de al menos 30 % y algún campo obligatorio no se pudo leer, el bot muestra esos campos y abre una ventana de **5 minutos**. Responde con **un solo mensaje de texto**, un campo por línea y con el formato `CAMPO: valor`. Usa los nombres que te envía el bot; por ejemplo:
 
 ```text
 KILOMETRAJE: 189350
@@ -194,7 +194,7 @@ COMBUSTIBLE: medio 50%
 PLACA: ABC1234
 ```
 
-Si solo falta un campo, también puedes enviar únicamente su valor. Se aceptan decimales con punto o coma, fechas `YYYY-MM-DD` y horas `HH:mm`. El bot valida todos los campos solicitados; si el texto es inválido, permite corregirlo dentro del mismo minuto. La aclaración aceptada se anota en la columna `TIPO` de `FOTOS_SIN_NITIDEZ`, con la fecha, hora, teléfono y nitidez de la foto correspondiente. Después se completa la fila principal. Si el minuto termina, hay que enviar las dos fotos de nuevo. Si una foto tiene nitidez menor de 30 %, se debe repetir esa foto: el texto no reemplaza una foto demasiado borrosa.
+Si solo falta un campo, también puedes enviar únicamente su valor. Se aceptan decimales con punto o coma, fechas `YYYY-MM-DD` y horas `HH:mm`. El bot valida todos los campos solicitados y permite hasta tres mensajes de texto inválidos dentro de los cinco minutos, sin comunicar el número de intentos. La aclaración aceptada se anota en la columna `TIPO` de `FOTOS_SIN_NITIDEZ`, con la fecha, hora, teléfono y nitidez de la foto correspondiente. Después se completa la fila principal. En el tercer intento inválido, el bot registra el caso en la hoja `REINTENTOS_MAX` con fecha, hora, contacto, último error comunicado, campos solicitados y último texto recibido; envía la confirmación habitual y no agrega una fila incompleta a `Matriz`. La hoja se crea automáticamente la primera vez que ocurre un caso. Si termina el plazo sin aclaración, hay que enviar las dos fotos de nuevo. Si una foto tiene nitidez menor de 30 %, se debe repetir esa foto: el texto no reemplaza una foto demasiado borrosa.
 
 ## Uso
 

@@ -18,14 +18,15 @@ import { registrationSignature, stableRecordId } from "./drive-backup-queue.js";
 import { analyzeInvoice, camposFacturaFaltantes, facturaLegible, type InvoiceReading } from "./invoice.js";
 import { RateLimiter } from "./rate-limit.js";
 import { registrarPersonaSiFalta } from "./personas.js";
-import { appendPhotoWarning, appendReading, photoWarningRow, readingRow, sheetConfigFromEnv } from "./sheets.js";
+import { appendMaxRetry, appendPhotoWarning, appendReading, photoWarningRow, readingRow, sheetConfigFromEnv } from "./sheets.js";
 import { contenidoInvalido, lecturaConfiable, limiteAlcanzado, mensajeRegistroExitoso, pedirFactura, pedirKilometraje, primeraFotoRecibida, sesionExpirada } from "./templates.js";
 import { dashboardIssues, invoiceIssues, validationMessage } from "./validation.js";
 
 const SESSION_DIR = join(process.env.APP_DATA_DIR || ".", "auth_info_baileys");
 const SESSION_WINDOW_MS = 5 * 60_000;
 const PHOTO_BATCH_MS = 5_000;
-const CLARIFICATION_WINDOW_MS = 60_000;
+const CLARIFICATION_WINDOW_MS = 5 * 60_000;
+const MAX_CLARIFICATION_ATTEMPTS = 3;
 const seen = new Set<string>();
 
 type IncomingImage = { id: string; mime: string; numeroUsuario: string | null; remitenteJid: string };
@@ -41,7 +42,7 @@ type PendingSession = {
   invoice?: InvoiceReading;
   dashboardPhoto?: SessionPhoto;
   invoicePhoto?: SessionPhoto;
-  awaitingClarification?: { fields: string[]; deadline: number };
+  awaitingClarification?: { fields: string[]; deadline: number; failedAttempts: number; lastErrorSent: string };
   dashboardMessageId?: string;
   invoiceMessageId?: string;
   lastValidSentAt?: Date;
@@ -208,17 +209,18 @@ async function startWhatsApp(): Promise<void> {
     const dashboardFields = fields.filter(field => field === "KILOMETRAJE" || field === "COMBUSTIBLE");
     const invoiceFields = fields.filter(field => field !== "KILOMETRAJE" && field !== "COMBUSTIBLE");
     const errors = validationMessage(invoiceFields.map(field => `No se ve ${field}`), dashboardFields.map(field => `No se ve ${field}`));
-    const guidance = `Envía los campos indicados en un solo mensaje de texto, uno por línea, con formato CAMPO: valor.\nTienes 1 minuto.\nPara COMBUSTIBLE indica el estado y el porcentaje de llenado del tanque.\nEjemplo:\nCOMBUSTIBLE: medio 50%\nCampos: ${fields.join(", ")}.`;
-    await activeSocket.sendMessage(jid, { text: `${errors}\n${guidance}` });
+    const guidance = `Envía los campos indicados en un solo mensaje de texto, uno por línea, con formato CAMPO: valor.\nTienes 5 minutos.\nPara COMBUSTIBLE indica el estado y el porcentaje de llenado del tanque.\nEjemplo:\nCOMBUSTIBLE: medio 50%\nCampos: ${fields.join(", ")}.`;
+    const initialMessage = `${errors}\n${guidance}`;
+    await activeSocket.sendMessage(jid, { text: initialMessage });
     clearTimeout(session.timer);
     const deadline = Date.now() + CLARIFICATION_WINDOW_MS;
     session.deadline = deadline;
-    session.awaitingClarification = { fields, deadline };
+    session.awaitingClarification = { fields, deadline, failedAttempts: 0, lastErrorSent: initialMessage };
     session.timer = setTimeout(() => {
       enqueue(jid, async () => {
         if (sessions.get(jid) !== session || !session.awaitingClarification) return;
         closeSession(jid, session);
-        await activeSocket.sendMessage(jid, { text: "No recibí la aclaración en 1 minuto. Sesión cerrada; envía las dos fotos de nuevo." });
+        await activeSocket.sendMessage(jid, { text: "No recibí la aclaración en 5 minutos. Sesión cerrada; envía las dos fotos de nuevo." });
       });
     }, CLARIFICATION_WINDOW_MS);
   }
@@ -228,7 +230,7 @@ async function startWhatsApp(): Promise<void> {
     if (!pending) return;
     if (receivedAt > pending.deadline) {
       closeSession(jid, session);
-      await activeSocket.sendMessage(jid, { text: "Terminó el minuto para aclarar los campos. Envía las dos fotos de nuevo." });
+      await activeSocket.sendMessage(jid, { text: "Terminó el tiempo para aclarar los campos. Envía las dos fotos de nuevo." });
       return;
     }
     if (!text || !session.reading || !session.invoice) {
@@ -237,7 +239,27 @@ async function startWhatsApp(): Promise<void> {
     }
     const result = applyClarification(session.reading, session.invoice, pending.fields, text);
     if (!result.ok) {
-      await activeSocket.sendMessage(jid, { text: `${result.errors.join("\n")}\nCorrige y envía todos los campos solicitados antes de que termine el minuto.` });
+      pending.failedAttempts++;
+      if (pending.failedAttempts === MAX_CLARIFICATION_ATTEMPTS) {
+        const input = { receivedAt, phone: session.phone, jid, lastErrorSent: pending.lastErrorSent, fields: pending.fields, lastText: text };
+        try {
+          if (!sheetConfig) throw new Error("Google Sheets no está configurado");
+          const range = await appendMaxRetry(sheetConfig, input);
+          console.log(`[WARN] Aclaración agotada; caso registrado en REINTENTOS_MAX (${range}).`);
+        } catch (error) {
+          pending.failedAttempts--;
+          console.error(`No se pudo registrar REINTENTOS_MAX para ${jid}:`, error);
+          await activeSocket.sendMessage(jid, { text: "No pude registrar la aclaración. Inténtala de nuevo." });
+          return;
+        }
+        closeSession(jid, session);
+        try { await activeSocket.sendMessage(jid, { text: mensajeRegistroExitoso }); }
+        catch (error) { console.error(`Caso REINTENTOS_MAX registrado para ${jid}, pero falló el envío de la confirmación:`, error); }
+        return;
+      }
+      const errorMessage = `${result.errors.join("\n")}\nCorrige y envía todos los campos solicitados antes de que termine el tiempo.`;
+      await activeSocket.sendMessage(jid, { text: errorMessage });
+      pending.lastErrorSent = errorMessage;
       return;
     }
     const detail = text.trim().replace(/\s+/g, " ");
@@ -252,7 +274,7 @@ async function startWhatsApp(): Promise<void> {
       }
     } catch (error) {
       console.error(`No se registró la aclaración de ${jid}:`, error);
-      await activeSocket.sendMessage(jid, { text: "No pude registrar la aclaración. Envíala otra vez antes de que termine el minuto." });
+      await activeSocket.sendMessage(jid, { text: "No pude registrar la aclaración. Envíala otra vez antes de que termine el tiempo." });
       return;
     }
     session.reading = result.reading;
@@ -422,11 +444,11 @@ async function startWhatsApp(): Promise<void> {
     if (session && receivedAt > session.deadline) {
       const wasClarifying = Boolean(session.awaitingClarification);
       closeSession(jid, session);
-      await activeSocket.sendMessage(jid, { text: wasClarifying ? "Terminó el minuto para aclarar los campos. Envía las dos fotos de nuevo." : sesionExpirada });
+      await activeSocket.sendMessage(jid, { text: wasClarifying ? "Terminó el tiempo para aclarar los campos. Envía las dos fotos de nuevo." : sesionExpirada });
       return;
     }
     if (session?.awaitingClarification) {
-      await activeSocket.sendMessage(jid, { text: "Ya recibí las dos fotos. Envía los campos solicitados en un mensaje de texto antes de que termine el minuto." });
+      await activeSocket.sendMessage(jid, { text: "Ya recibí las dos fotos. Envía los campos solicitados en un mensaje de texto antes de que termine el tiempo." });
       return;
     }
     session ??= startSession(jid, receivedAt, image.numeroUsuario);

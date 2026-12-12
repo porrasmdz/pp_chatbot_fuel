@@ -147,7 +147,7 @@ function textoPeriodo({ inicio, fin }) {
 
 /** Consulta un período ya definido y genera el PDF solo cuando hay alertas confiables. */
 export async function generarReporteIncidencias({ tipoReporte, fechaInicio, fechaFin, rutaSalida,
-  dependencias = {}, log = console.log }) {
+  dependencias = {}, log = console.log, enviarPorCorreo = true }) {
   if (!(tipoReporte in NOMBRES) || !fechaValida(fechaInicio) || !fechaValida(fechaFin)
     || fechaInicio > fechaFin) throw new Error("Tipo o período de reporte inválido");
   const periodo = { inicio: fechaInicio, fin: fechaFin };
@@ -235,13 +235,17 @@ export async function generarReporteIncidencias({ tipoReporte, fechaInicio, fech
   await mkdir(dirname(salida), { recursive: true });
   await writeFile(salida, pdf);
   log(`[OK] Reporte generado: ${rutaSalida ?? `output/${nombreArchivo(tipoReporte, periodo)}`}`);
-  log("[INFO] Enviando reporte por correo...");
-  try {
-    const enviarCorreo = dependencias.enviarCorreo ?? enviarReportePorCorreo;
-    const envio = await enviarCorreo({ tipoReporte, periodo, rutaSalida: salida });
-    log(`[OK] Correo enviado a ${envio.destinatario}.`);
-  } catch (error) {
-    throw new Error(`El PDF se guardó en ${salida}, pero no se pudo enviar por correo.`, { cause: error });
+  if (enviarPorCorreo) {
+    log("[INFO] Enviando reporte por correo...");
+    try {
+      const enviarCorreo = dependencias.enviarCorreo ?? enviarReportePorCorreo;
+      const envio = await enviarCorreo({ tipoReporte, periodo, rutaSalida: salida });
+      log(`[OK] Correo enviado a ${envio.destinatario}.`);
+    } catch (error) {
+      throw new Error(`El PDF se guardó en ${salida}, pero no se pudo enviar por correo.`, { cause: error });
+    }
+  } else {
+    log("[INFO] Envío por correo omitido para esta revisión.");
   }
   return { generado: true, ruta: salida, cantidadAlertas: resultado.alertas.length };
 }

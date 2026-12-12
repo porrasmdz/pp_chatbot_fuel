@@ -36,7 +36,9 @@ function fixture(budget = 100, withFuture = false): AlertasData {
     ["2026-11-06", "18:30", "GBA-1234", 20, 5, 10, 16, "SALVEDAD"],
     ["2026-11-06", "19:00", "GBA-1234", 10, 4, "", "", "SIN HISTORIAL SUFICIENTE"],
   ];
-  return { parametros, matriz, personas: [["TELF", "NOMBRE", "PLACA"], ["593999999999", "PEPE UNO", "GBA-1234"]], calendario, indicadores, promedios };
+  const fotosSinNitidez: SheetValue[][] = [["NITIDEZ (PORCENTAJE)", "FECHA (FECHA DE RECIIMIENTO)",
+    "HORA (DE RECIBIMIENTO)", "TELF", "TIPO"]];
+  return { parametros, matriz, personas: [["TELF", "NOMBRE", "PLACA"], ["593999999999", "PEPE UNO", "GBA-1234"]], calendario, indicadores, promedios, fotosSinNitidez };
 }
 
 const now = new Date("2026-11-07T12:00:00.000Z");
@@ -48,6 +50,49 @@ test("normaliza fechas seriales, fechas formateadas y horas fraccionarias", () =
   assert.equal(normalizeTime(17 / 24), "17:00");
   assert.equal(normalizeTime("6:30 PM"), "18:30");
   assert.deepEqual(currentMonthPeriod(new Date("2026-11-13T03:00:00Z")), { inicio: "2026-11-01", fin: "2026-11-30" });
+});
+
+test("incluye fotos observadas del período sin inventar placa ni repostaje", () => {
+  const data = fixture();
+  data.fotosSinNitidez[0] = ["NITIDEZ", "FECHA", "HORA", "TELF", "TIPO"];
+  data.fotosSinNitidez.push(
+    [62, "2026-11-06", "18:35:00", "593999999999", "TABLERO"],
+    [94, "06/11/2026", 0.75, "123@lid", "FACTURA - NÚMERO DE FACTURA NO SE VE"],
+    [55, "2026-10-31", "12:00", "593999999999", "FACTURA"],
+  );
+  const result = consolidarAlertas(data, {}, now);
+  const fotos = result.alertas.filter(alerta => alerta.tipo === "FOTO_OBSERVADA");
+  assert.equal(fotos.length, 2);
+  assert.equal(result.resumen.porTipo.FOTO_OBSERVADA, 2);
+  assert.equal(result.resumen.totalAlertas, 9);
+  assert.equal(result.resumen.totalVehiculosConAlertas, 1);
+  assert.equal(result.resumen.totalDiasConAlertas, 1);
+  assert.deepEqual(fotos.map(alerta => alerta.hora), ["18:00", "18:35"]);
+  assert.ok(fotos.every(alerta => alerta.placa === null && alerta.empleado === null && !alerta.repostajes));
+  assert.deepEqual(fotos[0].detalles, { tipoFoto: "FACTURA", nitidezPorcentaje: 94,
+    contacto: "123@lid", observacion: "NÚMERO DE FACTURA NO SE VE" });
+  assert.equal(fotos[0].origen, "FOTOS_SIN_NITIDEZ");
+  const calendario = result.calendario;
+  if (!("dias" in calendario)) throw new Error("Se esperaba un único mes");
+  assert.equal(calendario.dias.find(dia => dia.fecha === "2026-11-06")?.cantidadAlertas, 7);
+});
+
+test("incluye reintentos máximos del período y marca el día en la agenda", () => {
+  const data = fixture();
+  data.reintentosMax = [["FECHA", "HORA", "TELF", "ÚLTIMO ERROR ENVIADO", "CAMPOS SOLICITADOS", "ÚLTIMO TEXTO RECIBIDO"],
+    ["2026-11-06", "18:45:00", "593999999999", "Falta PLACA.", "PLACA", "PLACA ABC1234"],
+    ["2026-10-31", "12:00:00", "593999999999", "Falta COMBUSTIBLE.", "COMBUSTIBLE", "50%"]];
+  const result = consolidarAlertas(data, {}, now);
+  const reintentos = result.alertas.filter(alerta => alerta.tipo === "REINTENTOS_MAX");
+  assert.equal(reintentos.length, 1);
+  assert.equal(result.resumen.porTipo.REINTENTOS_MAX, 1);
+  assert.equal(reintentos[0].fecha, "2026-11-06");
+  assert.equal(reintentos[0].hora, "18:45");
+  assert.equal(reintentos[0].placa, null);
+  assert.equal(reintentos[0].detalles.ultimoErrorEnviado, "Falta PLACA.");
+  const calendario = result.calendario;
+  if (!("dias" in calendario)) throw new Error("Se esperaba un único mes");
+  assert.equal(calendario.dias.find(dia => dia.fecha === "2026-11-06")?.cantidadAlertas, 6);
 });
 
 test("consolida validadores de hojas sin duplicar placas ni el pico del Calendario", () => {
@@ -136,6 +181,7 @@ test("concilia diez repostajes de noviembre con nueve alertas y referencias exac
   assert.deepEqual(result.resumen.porTipo, {
     REPOSTAJE_VIERNES: 3, FUERA_DE_JORNADA: 2, MULTIPLES_REPOSTAJES: 1, PICO_RECARGA: 1,
     KILOMETRAJE_EN_LIMITE: 0, KILOMETRAJE_EXCEDIDO: 1, PRESUPUESTO_EXCEDIDO: 1,
+    FOTO_OBSERVADA: 0, REINTENTOS_MAX: 0,
   });
   assert.deepEqual(result.erroresConciliacion, []);
   const outside = result.alertas.find(alert => alert.tipo === "FUERA_DE_JORNADA" && alert.placa === "TEST-001");

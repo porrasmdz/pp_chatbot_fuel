@@ -36,6 +36,111 @@ test("representa las nueve incidencias y pagina las evidencias acumulativas", ()
   assert.ok(pdf.indexOf("16/11/2026 08:00") < pdf.indexOf("16/11/2026 15:00"));
 });
 
+test("muestra una foto observada con nitidez, motivo y hoja de origen", () => {
+  const entrada = structuredClone(resultadoAlertasNoviembre2026);
+  entrada.alertas.push({ id: "foto-fila-2", tipo: "FOTO_OBSERVADA", alcance: "DIA",
+    fecha: "2026-11-06", hora: "18:35", placa: null, empleado: null,
+    descripcion: "La foto de factura se recibió con nitidez reducida.",
+    origen: "FOTOS_SIN_NITIDEZ", detalles: { tipoFoto: "FACTURA",
+      nitidezPorcentaje: 62, contacto: "123@lid", observacion: "NÚMERO DE FACTURA NO SE VE" } });
+  const datos = adaptarDatosReporte(entrada);
+  const doc = new jsPDF({ unit: "mm", format: "a4" });
+  AlertasVisualPDF.render(doc, { alertas: datos.alertas.filter(alerta => alerta.tipo === "FOTO_OBSERVADA"),
+    periodo: datos.periodo, startY: 20, marginX: 16, contentWidth: 178, bottomY: 280 });
+  const pdf = doc.output();
+  assert.ok(pdf.includes("Foto con observaciones"));
+  assert.ok(pdf.includes("06/11/2026"));
+  assert.ok(pdf.includes("Nitidez"));
+  assert.ok(pdf.includes("62 %"));
+  assert.ok(pdf.includes("Hoja de Excel - FOTOS_SIN_NITIDEZ"));
+});
+
+test("agrupa todas las fotos observadas en una tabla al ancho del bloque", () => {
+  const entrada = structuredClone(resultadoAlertasNoviembre2026);
+  const originales = Array.from({ length: 3 }, (_, indice) => ({
+    id: `foto-${indice}`, tipo: "FOTO_OBSERVADA", alcance: "DIA",
+    fecha: "2026-11-06", hora: `${String(10 + indice).padStart(2, "0")}:00`,
+    placa: null, empleado: null, descripcion: "Foto observada", origen: "FOTOS_SIN_NITIDEZ",
+    detalles: { tipoFoto: indice ? "TABLERO" : "FACTURA", nitidezPorcentaje: 60 + indice,
+      contacto: `CONTACTO-${indice}`, observacion: `CAMPO-${indice} NO SE VE` },
+  }));
+  entrada.alertas.push(...originales);
+  const datos = adaptarDatosReporte(entrada);
+  const fotos = datos.alertas.filter(alerta => alerta.tipo === "FOTO_OBSERVADA");
+  const copia = structuredClone(fotos);
+  const titulos: string[] = [];
+  const tablas: Array<{ tabla: { encabezados: string[]; filas: (string | number)[][];
+    indexable?: boolean; mostrarLeyenda?: boolean }; x: number; ancho: number }> = [];
+  AlertasVisualPDF.render(new jsPDF({ unit: "mm", format: "a4" }), {
+    alertas: fotos, periodo: datos.periodo, startY: 20, marginX: 16, contentWidth: 178, bottomY: 280,
+    onAlertTitle: titulo => { titulos.push(titulo); return titulo; },
+    onTable: (tabla, startY, x, ancho) => {
+      tablas.push({ tabla, x, ancho });
+      return { endY: startY + 15, paginasAgregadas: 0 };
+    },
+  });
+  assert.deepEqual(titulos, ["Foto con observaciones"]);
+  assert.equal(tablas.length, 1);
+  assert.deepEqual(tablas[0].tabla.encabezados,
+    ["Fecha y hora", "Tipo de foto", "Nitidez", "Contacto", "Observación"]);
+  assert.deepEqual(tablas[0].tabla.filas.map(fila => fila[3]),
+    ["CONTACTO-0", "CONTACTO-1", "CONTACTO-2"]);
+  assert.equal(tablas[0].x, 31);
+  assert.equal(tablas[0].ancho, 160);
+  assert.equal(tablas[0].tabla.indexable, false);
+  assert.equal(tablas[0].tabla.mostrarLeyenda, false);
+  assert.deepEqual(fotos, copia);
+});
+
+test("agrupa los reintentos máximos en una sola tabla al ancho del bloque", () => {
+  const entrada = structuredClone(resultadoAlertasNoviembre2026);
+  entrada.alertas.push(...["10:00", "12:00"].map((hora, indice) => ({
+    id: `reintento-${indice}`, tipo: "REINTENTOS_MAX", alcance: "DIA",
+    fecha: "2026-11-13", hora, placa: null, empleado: null,
+    descripcion: "Aclaración agotada", origen: "REINTENTOS_MAX",
+    detalles: { contacto: `CONTACTO-${indice}`, ultimoErrorEnviado: `Falta CAMPO-${indice}.`,
+      ultimoTextoRecibido: "texto sin formato" },
+  })));
+  const datos = adaptarDatosReporte(entrada);
+  const titulos: string[] = [];
+  const tablas: Array<{ encabezados: string[]; filas: (string | number)[][]; ancho: number }> = [];
+  AlertasVisualPDF.render(new jsPDF({ unit: "mm", format: "a4" }), {
+    alertas: datos.alertas.filter(alerta => alerta.tipo === "REINTENTOS_MAX"),
+    periodo: datos.periodo, startY: 20, marginX: 16, contentWidth: 178, bottomY: 280,
+    onAlertTitle: titulo => { titulos.push(titulo); return titulo; },
+    onTable: (tabla, startY, _x, ancho) => {
+      tablas.push({ encabezados: tabla.encabezados, filas: tabla.filas, ancho });
+      return { endY: startY + 15, paginasAgregadas: 0 };
+    },
+  });
+  assert.deepEqual(titulos, ["Aclaraciones sin validar"]);
+  assert.equal(tablas.length, 1);
+  assert.deepEqual(tablas[0].encabezados, ["Fecha y hora", "Contacto", "Último error enviado"]);
+  assert.deepEqual(tablas[0].filas.map(fila => fila[1]), ["CONTACTO-0", "CONTACTO-1"]);
+  assert.equal(tablas[0].ancho, 160);
+});
+
+test("una tabla extensa de fotos continúa en páginas sin perder filas", () => {
+  const base = adaptarDatosReporte({ ...structuredClone(resultadoAlertasNoviembre2026),
+    alertas: [{ id: "foto-base", tipo: "FOTO_OBSERVADA", alcance: "DIA",
+      fecha: "2026-11-06", hora: "10:00", placa: null, empleado: null,
+      descripcion: "Foto observada", origen: "FOTOS_SIN_NITIDEZ",
+      detalles: { tipoFoto: "FACTURA", nitidezPorcentaje: 65, contacto: "CONTACTO-0" } }],
+  }).alertas[0];
+  const alertas = Array.from({ length: 80 }, (_, indice) => ({ ...base,
+    id: `foto-${indice}`, detalles: { ...base.detalles, contacto: `CONTACTO-${indice}` } }));
+  const titulos: string[] = [];
+  const doc = new jsPDF({ unit: "mm", format: "a4" });
+  const resultado = AlertasVisualPDF.render(doc, { alertas,
+    periodo: { inicio: "2026-11-01", fin: "2026-11-30" },
+    startY: 20, marginX: 16, contentWidth: 178, bottomY: 280,
+    onAlertTitle: titulo => { titulos.push(titulo); return titulo; } });
+  const pdf = doc.output();
+  assert.deepEqual(titulos, ["Foto con observaciones"]);
+  assert.ok(resultado.paginasAgregadas >= 1 && resultado.paginasAgregadas < 10);
+  for (let indice = 0; indice < 80; indice++) assert.ok(pdf.includes(`CONTACTO-${indice}`));
+});
+
 test("ordena incidencias rojas, amarillas y luego las demás sin mutar la entrada", () => {
   const datos = adaptarDatosReporte(resultadoAlertasNoviembre2026);
   const ordenOriginal = datos.alertas.map(alerta => alerta.id);

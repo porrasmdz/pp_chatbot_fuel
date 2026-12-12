@@ -29,7 +29,9 @@ export type ResultadoAlertasVisual = { endY: number; paginasAgregadas: number };
 type LineaVisual = { texto: string; tipo: "descripcion" | "meta" | "dato" | "subtitulo" | "referencia" | "tabla" | "espacio" | "link";
   alto: number; tamano: number; tabla?: Tabla; valor?: string; url?: string };
 type AlertaPresentacion = AlertaVisualNormalizada & {
-  viernesAgrupados?: boolean; origenes?: string[] };
+  viernesAgrupados?: boolean; origenes?: string[];
+  fotosObservadas?: AlertaVisualNormalizada[];
+  reintentosMaximos?: AlertaVisualNormalizada[] };
 
 const TEMA_PREDETERMINADO: TemaAlertasVisual = {
   primario: [29, 53, 87], secundario: [100, 116, 139], linea: [210, 220, 229], fuente: "helvetica",
@@ -49,6 +51,8 @@ const ETIQUETAS_DETALLE: Record<string, string> = {
   saldoDisponible: "Saldo disponible", desglosePorPlaca: "Desglose por vehículo",
   estadoValidador: "Estado del validador", primerRepostaje: "Primer repostaje",
   ultimoRepostaje: "Último repostaje", umbralPico: "Umbral de pico",
+  tipoFoto: "Tipo de foto", nitidezPorcentaje: "Nitidez", contacto: "Contacto",
+  observacion: "Observación",
 };
 const CLAVES_DINERO = new Set(["valorRecarga", "promedioUltimas5", "limitePermitido",
   "presupuestoConfigurado", "presupuesto", "gastoTotal", "excesoDolares", "saldoDisponible", "gasto"]);
@@ -79,6 +83,7 @@ function horaVisible(valor: string | null | undefined): string {
 function valorDetalle(clave: string, valor: unknown): string {
   if (valor === null || valor === undefined) return "No informado";
   if (typeof valor === "number") {
+    if (clave === "nitidezPorcentaje") return `${new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 }).format(valor)} %`;
     if (CLAVES_DINERO.has(clave)) return dinero(valor);
     if (CLAVES_KM.has(clave)) return `${new Intl.NumberFormat("es-ES").format(valor)} km`;
     if (clave === "porcentajeExceso") return `${new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 }).format(valor)} %`;
@@ -147,6 +152,74 @@ function agruparRepostajesViernes(alertas: readonly AlertaVisualNormalizada[]): 
     agregado = true;
     return [agrupada];
   });
+}
+
+function agruparFotosObservadas(alertas: readonly AlertaPresentacion[]): AlertaPresentacion[] {
+  const fotos = alertas.filter(alerta => alerta.tipo === "FOTO_OBSERVADA");
+  if (!fotos.length) return [...alertas];
+  const primero = fotos[0];
+  const agrupada: AlertaPresentacion = { ...primero,
+    fecha: null, hora: null, placa: null, empleado: null,
+    descripcion: `${fotos.length} foto${fotos.length === 1 ? "" : "s"} con observaciones durante el período.`,
+    detalles: {}, repostajes: [], fotosObservadas: fotos,
+    originales: fotos.flatMap(alerta => alerta.originales),
+  };
+  let agregado = false;
+  return alertas.flatMap(alerta => {
+    if (alerta.tipo !== "FOTO_OBSERVADA") return [alerta];
+    if (agregado) return [];
+    agregado = true;
+    return [agrupada];
+  });
+}
+
+function agruparReintentosMaximos(alertas: readonly AlertaPresentacion[]): AlertaPresentacion[] {
+  const reintentos = alertas.filter(alerta => alerta.tipo === "REINTENTOS_MAX");
+  if (!reintentos.length) return [...alertas];
+  const primero = reintentos[0];
+  const agrupada: AlertaPresentacion = { ...primero,
+    fecha: null, hora: null, placa: null, empleado: null,
+    descripcion: `${reintentos.length} aclaración${reintentos.length === 1 ? "" : "es"} sin validar durante el período. Requieren revisión manual.`,
+    detalles: {}, repostajes: [], reintentosMaximos: reintentos,
+    originales: reintentos.flatMap(alerta => alerta.originales),
+  };
+  let agregado = false;
+  return alertas.flatMap(alerta => {
+    if (alerta.tipo !== "REINTENTOS_MAX") return [alerta];
+    if (agregado) return [];
+    agregado = true;
+    return [agrupada];
+  });
+}
+
+function tablaReintentosMaximos(reintentos: readonly AlertaVisualNormalizada[]): Tabla {
+  const ordenados = [...reintentos].sort((a, b) =>
+    String(a.fecha ?? "").localeCompare(String(b.fecha ?? ""))
+    || String(a.hora ?? "").localeCompare(String(b.hora ?? "")) || a.id.localeCompare(b.id));
+  return { encabezados: ["Fecha y hora", "Contacto", "Último error enviado"],
+    filas: ordenados.map(alerta => [
+      [alerta.fecha ? fechaVisible(alerta.fecha) : null, horaVisible(alerta.hora)].filter(Boolean).join(" "),
+      String(alerta.detalles.contacto ?? ""),
+      String(alerta.detalles.ultimoErrorEnviado ?? ""),
+    ]), mostrarLeyenda: false, indexable: false,
+    paddingCelda: 0.8, altoMinimoFila: 5.5,
+    estilo: { tamano: 6.8 }, estiloEncabezado: { tamano: 6.8 } };
+}
+
+function tablaFotosObservadas(fotos: readonly AlertaVisualNormalizada[]): Tabla {
+  const ordenadas = [...fotos].sort((a, b) =>
+    String(a.fecha ?? "").localeCompare(String(b.fecha ?? ""))
+    || String(a.hora ?? "").localeCompare(String(b.hora ?? "")) || a.id.localeCompare(b.id));
+  return { encabezados: ["Fecha y hora", "Tipo de foto", "Nitidez", "Contacto", "Observación"],
+    filas: ordenadas.map(foto => [
+      [foto.fecha ? fechaVisible(foto.fecha) : null, horaVisible(foto.hora)].filter(Boolean).join(" "),
+      String(foto.detalles.tipoFoto ?? ""),
+      foto.detalles.nitidezPorcentaje === undefined ? ""
+        : valorDetalle("nitidezPorcentaje", foto.detalles.nitidezPorcentaje),
+      String(foto.detalles.contacto ?? ""), String(foto.detalles.observacion ?? ""),
+    ]), mostrarLeyenda: false, indexable: false,
+    paddingCelda: 0.8, altoMinimoFila: 5.5,
+    estilo: { tamano: 6.8 }, estiloEncabezado: { tamano: 6.8 } };
 }
 
 function tablaDatos(filas: string[][]): Tabla {
@@ -222,7 +295,7 @@ export class AlertasVisualPDF {
     const ordenColor = (alerta: AlertaVisualNormalizada) =>
       alerta.color[0] === 177 && alerta.color[1] === 56 ? 0
         : alerta.color[0] === 178 && alerta.color[1] === 132 ? 1 : 2;
-    const alertasOrdenadas = agruparRepostajesViernes(opciones.alertas)
+    const alertasOrdenadas = agruparReintentosMaximos(agruparFotosObservadas(agruparRepostajesViernes(opciones.alertas)))
       .map((alerta, indice) => ({ alerta, indice }))
       .sort((a, b) => ordenColor(a.alerta) - ordenColor(b.alerta) || a.indice - b.indice);
     for (const { alerta } of alertasOrdenadas) {
@@ -301,6 +374,16 @@ export class AlertasVisualPDF {
       horaVisible(alerta.hora), alerta.placa, alerta.empleado].filter(Boolean).join("  ·  ");
     if (contexto) agregar(contexto, "meta");
     if (!alerta.fecha && alerta.alcance === "GLOBAL") agregar("Alcance: global", "meta");
+    if (alerta.fotosObservadas) {
+      const tabla = tablaFotosObservadas(alerta.fotosObservadas);
+      lineas.push({ texto: "", tipo: "tabla", alto: altoTabla(doc, tabla, ancho, tema.fuente) + 4,
+        tamano: 6.8, tabla });
+    }
+    if (alerta.reintentosMaximos) {
+      const tabla = tablaReintentosMaximos(alerta.reintentosMaximos);
+      lineas.push({ texto: "", tipo: "tabla", alto: altoTabla(doc, tabla, ancho, tema.fuente) + 4,
+        tamano: 6.8, tabla });
+    }
     const primero = alerta.repostajes[0];
     if (alerta.repostajes.length === 1 && primero) {
       agregar("REPOSTAJE VINCULADO", "subtitulo", 7.5, 5.5);
@@ -459,6 +542,13 @@ export class AlertasVisualPDF {
       doc.circle(x, y, 0.55, "F");
       doc.line(x, y, x + 2.4, y - 2);
       doc.line(x - 2.5, y + 1.8, x - 1.8, y + 1.3);
+    } else if (icono === "foto") {
+      doc.rect(x - 3.5, y - 2.8, 7, 5.6);
+      doc.circle(x + 1.6, y - 1.1, 0.55);
+      doc.line(x - 2.8, y + 1.9, x - 0.8, y - 0.4);
+      doc.line(x - 0.8, y - 0.4, x + 0.7, y + 1.3);
+      doc.line(x + 0.7, y + 1.3, x + 1.4, y + 0.5);
+      doc.line(x + 1.4, y + 0.5, x + 2.7, y + 1.9);
     } else {
       doc.rect(x - 3.1, y - 3.4, 6.2, 6.8);
       doc.line(x - 1.8, y - 1.6, x + 1.8, y - 1.6);

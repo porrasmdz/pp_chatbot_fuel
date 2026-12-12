@@ -8,11 +8,14 @@ export type AlertasData = {
   calendario: SheetRows;
   indicadores: SheetRows;
   promedios: SheetRows;
+  fotosSinNitidez: SheetRows;
+  reintentosMax?: SheetRows;
 };
 
 export type AlertType =
   | "REPOSTAJE_VIERNES" | "FUERA_DE_JORNADA" | "MULTIPLES_REPOSTAJES" | "PICO_RECARGA"
-  | "KILOMETRAJE_EN_LIMITE" | "KILOMETRAJE_EXCEDIDO" | "PRESUPUESTO_EXCEDIDO";
+  | "KILOMETRAJE_EN_LIMITE" | "KILOMETRAJE_EXCEDIDO" | "PRESUPUESTO_EXCEDIDO"
+  | "FOTO_OBSERVADA" | "REINTENTOS_MAX";
 
 export type Alerta = {
   id: string;
@@ -23,7 +26,7 @@ export type Alerta = {
   placa: string | null;
   empleado: string | null;
   descripcion: string;
-  origen: "Calendario" | "Indicadores" | "PROMEDIOS_REPOSTAJE" | "Matriz";
+  origen: "Calendario" | "Indicadores" | "PROMEDIOS_REPOSTAJE" | "Matriz" | "FOTOS_SIN_NITIDEZ" | "REINTENTOS_MAX";
   repostajes?: RepostajeRef[];
   repostajesAnteriores?: RepostajeRef[];
   detalles: Record<string, unknown>;
@@ -298,7 +301,91 @@ const DESCRIPTIONS: Record<AlertType, string> = {
   KILOMETRAJE_EN_LIMITE: "Kilometraje recorrido dentro del rango de alerta",
   KILOMETRAJE_EXCEDIDO: "Kilometraje recorrido superior al máximo permitido",
   PRESUPUESTO_EXCEDIDO: "Gasto del período superior al presupuesto configurado",
+  FOTO_OBSERVADA: "Foto registrada con nitidez reducida o un campo ilegible",
+  REINTENTOS_MAX: "Aclaración por texto agotada tras tres intentos inválidos; requiere revisión manual",
 };
+
+function maxRetryAlerts(rows: SheetRows, inicio: string, fin: string, corte: string,
+  errors: ErrorLectura[]): Alerta[] {
+  if (!rows.length) return [];
+  const { start, columns } = header(rows, "REINTENTOS_MAX", ["FECHA", "HORA", "TELF", "ÚLTIMO ERROR ENVIADO"]);
+  const alerts: Alerta[] = [];
+  for (let index = start; index < rows.length; index++) {
+    const row = rows[index];
+    if (!row.some(value => text(value))) continue;
+    const fecha = normalizeDate(cell(row, columns, "FECHA"));
+    if (!fecha) {
+      errors.push({ hoja: "REINTENTOS_MAX", fila: index + 1, motivo: "FECHA inválida" });
+      continue;
+    }
+    if (!inPeriod(fecha, inicio, fin, corte)) continue;
+    const hora = normalizeTime(cell(row, columns, "HORA"));
+    const contacto = text(cell(row, columns, "TELF"));
+    const ultimoErrorEnviado = text(cell(row, columns, "ÚLTIMO ERROR ENVIADO"));
+    if (!hora || !contacto || !ultimoErrorEnviado) {
+      errors.push({ hoja: "REINTENTOS_MAX", fila: index + 1, motivo: "HORA, TELF o ÚLTIMO ERROR ENVIADO inválido" });
+      continue;
+    }
+    const camposSolicitados = text(cell(row, columns, "CAMPOS SOLICITADOS"));
+    const ultimoTextoRecibido = text(cell(row, columns, "ÚLTIMO TEXTO RECIBIDO"));
+    alerts.push({ id: `REINTENTOS_MAX_FILA_${index + 1}`, tipo: "REINTENTOS_MAX",
+      alcance: "DIA", fecha, hora, placa: null, empleado: null,
+      descripcion: DESCRIPTIONS.REINTENTOS_MAX, origen: "REINTENTOS_MAX",
+      detalles: { contacto, ultimoErrorEnviado,
+        ...(camposSolicitados ? { camposSolicitados } : {}),
+        ...(ultimoTextoRecibido ? { ultimoTextoRecibido } : {}) },
+    });
+  }
+  return alerts;
+}
+
+function photoAlerts(rows: SheetRows, inicio: string, fin: string, corte: string,
+  errors: ErrorLectura[]): Alerta[] {
+  const { start, columns } = header(rows, "FOTOS_SIN_NITIDEZ", ["TELF", "TIPO"]);
+  const column = (...names: string[]): number => {
+    for (const name of names) {
+      const found = columns.get(normalize(name));
+      if (found !== undefined) return found;
+    }
+    throw new Error(`Falta una columna requerida de FOTOS_SIN_NITIDEZ: ${names.join(" o ")}`);
+  };
+  const nitidezColumn = column("NITIDEZ", "NITIDEZ (PORCENTAJE)");
+  const fechaColumn = column("FECHA", "FECHA (FECHA DE RECIIMIENTO)");
+  const horaColumn = column("HORA", "HORA (DE RECIBIMIENTO)");
+  const alerts: Alerta[] = [];
+  for (let index = start; index < rows.length; index++) {
+    const row = rows[index];
+    if (!row.some(value => text(value))) continue;
+    const fecha = normalizeDate(row[fechaColumn]);
+    if (!fecha) {
+      errors.push({ hoja: "FOTOS_SIN_NITIDEZ", fila: index + 1, motivo: "FECHA inválida" });
+      continue;
+    }
+    if (!inPeriod(fecha, inicio, fin, corte)) continue;
+    const hora = normalizeTime(row[horaColumn]);
+    const nitidez = number(row[nitidezColumn]);
+    const tipoRegistrado = text(cell(row, columns, "TIPO"));
+    const tipo = /^(FACTURA|TABLERO)(?:\s*-\s*(.+))?$/i.exec(tipoRegistrado);
+    if (!hora || nitidez === null || nitidez < 0 || nitidez > 100 || !tipo) {
+      errors.push({ hoja: "FOTOS_SIN_NITIDEZ", fila: index + 1,
+        motivo: "HORA, NITIDEZ o TIPO de foto inválido" });
+      continue;
+    }
+    const tipoFoto = tipo[1].toUpperCase();
+    const observacion = tipo[2]?.trim();
+    const contacto = text(cell(row, columns, "TELF"));
+    const descripcion = nitidez < 80
+      ? `La foto de ${tipoFoto.toLowerCase()} se recibió con nitidez reducida.`
+      : `La foto de ${tipoFoto.toLowerCase()} contiene un dato que no se pudo leer.`;
+    alerts.push({ id: `FOTO_OBSERVADA_FILA_${index + 1}`, tipo: "FOTO_OBSERVADA",
+      alcance: "DIA", fecha, hora, placa: null, empleado: null, descripcion,
+      origen: "FOTOS_SIN_NITIDEZ",
+      detalles: { tipoFoto, nitidezPorcentaje: nitidez,
+        ...(contacto ? { contacto } : {}), ...(observacion ? { observacion } : {}) },
+    });
+  }
+  return alerts;
+}
 
 function event(type: AlertType, fecha: string, placa: string, empleado: string | null, origen: Alerta["origen"], detalles: Record<string, unknown>, suffix = ""): Alerta {
   return { id: `${fecha}_${placa}_${type}${suffix}`, tipo: type, alcance: "EVENTO", fecha, placa, empleado, descripcion: DESCRIPTIONS[type], origen, detalles };
@@ -798,7 +885,9 @@ export function consolidarAlertas(data: AlertasData, options: { fechaInicio?: st
   const budget = budgetAlert(data.indicadores, records, inicio, fin, corte, params, recalculate, errors);
   if (budget) alerts.push(budget);
   const erroresConciliacion: ErrorConciliacion[] = [];
-  alerts = [...new Map(traceAlerts(alerts, records, params, people, inicio, fin, erroresConciliacion).map(alert => [alert.id, alert])).values()]
+  alerts = [...new Map([...traceAlerts(alerts, records, params, people, inicio, fin, erroresConciliacion),
+    ...photoAlerts(data.fotosSinNitidez, inicio, fin, corte, errors),
+    ...maxRetryAlerts(data.reintentosMax ?? [], inicio, fin, corte, errors)].map(alert => [alert.id, alert])).values()]
     .sort((a, b) => (a.fecha ?? "9999-12-31").localeCompare(b.fecha ?? "9999-12-31") || (a.hora ?? "").localeCompare(b.hora ?? "") || a.tipo.localeCompare(b.tipo) || (a.placa ?? "").localeCompare(b.placa ?? "") || a.id.localeCompare(b.id));
   const porTipo = Object.fromEntries(Object.keys(DESCRIPTIONS).map(type => [type, 0])) as Record<AlertType, number>;
   const porPlaca: ResultadoAlertas["resumen"]["porPlaca"] = {};

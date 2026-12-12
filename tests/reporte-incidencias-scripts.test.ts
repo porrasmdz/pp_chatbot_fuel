@@ -89,6 +89,26 @@ test("genera PDF diario, semanal y mensual con una sola ruta compartida", async 
   }
 });
 
+test("guarda un PDF de revisión sin enviar correo", async () => {
+  const carpeta = await mkdtemp(join(tmpdir(), "global-crops-revision-"));
+  try {
+    const ruta = join(carpeta, "revision.pdf");
+    const logs: string[] = [];
+    const resultado = await generarReporteIncidencias({ tipoReporte: "diario",
+      fechaInicio: "2026-11-13", fechaFin: "2026-11-13", rutaSalida: ruta,
+      enviarPorCorreo: false,
+      dependencias: { ...dependenciasPDF,
+        obtenerAlertas: async () => respuestaPara("2026-11-13", "2026-11-13"),
+        enviarCorreo: async () => { throw new Error("No debe invocarse SMTP"); } },
+      log: (mensaje: string) => logs.push(mensaje) });
+    assert.equal(resultado.generado, true);
+    assert.ok((await readFile(ruta)).subarray(0, 4).equals(Buffer.from("%PDF")));
+    assert.ok(logs.some(mensaje => mensaje.includes("Envío por correo omitido")));
+  } finally {
+    await rm(carpeta, { recursive: true, force: true });
+  }
+});
+
 test("sin alertas no adapta, no crea PDF y conserva un archivo anterior", async () => {
   const carpeta = await mkdtemp(join(tmpdir(), "global-crops-sin-alertas-"));
   try {

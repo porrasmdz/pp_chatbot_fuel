@@ -37,6 +37,24 @@ export const PHOTO_WARNING_HEADERS = [
   "TIPO",
 ];
 
+export const MAX_RETRY_HEADERS = [
+  "FECHA",
+  "HORA",
+  "TELF",
+  "ÚLTIMO ERROR ENVIADO",
+  "CAMPOS SOLICITADOS",
+  "ÚLTIMO TEXTO RECIBIDO",
+];
+
+export type MaxRetryInput = {
+  receivedAt: number;
+  phone: string | null;
+  jid: string;
+  lastErrorSent: string;
+  fields: string[];
+  lastText: string;
+};
+
 function ecuadorDateTime(date: Date): { fecha: string; hora: string } {
   if (Number.isNaN(date.getTime())) throw new Error("Fecha inválida para Google Sheets");
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
@@ -120,6 +138,57 @@ export function photoWarningRow(input: {
   if (!/^(FACTURA|TABLERO)( - .+)?$/.test(input.tipo)) throw new Error("Tipo de foto inválido");
   const { fecha, hora } = ecuadorDateTime(new Date(input.receivedAt));
   return [input.nitidez, fecha, hora, input.phone ?? input.jid, input.tipo];
+}
+
+export function maxRetryRow(input: MaxRetryInput): string[] {
+  const { fecha, hora } = ecuadorDateTime(new Date(input.receivedAt));
+  return [fecha, hora, input.phone ?? input.jid, input.lastErrorSent, input.fields.join(", "), input.lastText];
+}
+
+export async function appendMaxRetry(config: SheetConfig, input: MaxRetryInput): Promise<string> {
+  const auth = new GoogleAuth({
+    keyFile: config.credentialsPath,
+    scopes: ["https://www.googleapis.com/auth/spreadsheets"],
+  });
+  const sheets = google.sheets({ version: "v4", auth });
+  const sheetName = "REINTENTOS_MAX";
+  const metadata = await sheets.spreadsheets.get({
+    spreadsheetId: config.spreadsheetId,
+    fields: "sheets.properties.title",
+  });
+  if (!metadata.data.sheets?.some(sheet => sheet.properties?.title === sheetName)) {
+    try {
+      await sheets.spreadsheets.batchUpdate({
+        spreadsheetId: config.spreadsheetId,
+        requestBody: { requests: [{ addSheet: { properties: { title: sheetName } } }] },
+      });
+    } catch (error) {
+      const refreshed = await sheets.spreadsheets.get({
+        spreadsheetId: config.spreadsheetId,
+        fields: "sheets.properties.title",
+      });
+      if (!refreshed.data.sheets?.some(sheet => sheet.properties?.title === sheetName)) throw error;
+    }
+  }
+  const headerRange = `'${sheetName}'!A1:F1`;
+  const currentHeader = await sheets.spreadsheets.values.get({ spreadsheetId: config.spreadsheetId, range: headerRange });
+  if (!currentHeader.data.values?.[0]?.length) {
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: config.spreadsheetId,
+      range: headerRange,
+      valueInputOption: "RAW",
+      requestBody: { values: [MAX_RETRY_HEADERS] },
+    });
+  }
+  const result = await sheets.spreadsheets.values.append({
+    spreadsheetId: config.spreadsheetId,
+    range: `'${sheetName}'!A:F`,
+    valueInputOption: "RAW",
+    insertDataOption: "INSERT_ROWS",
+    requestBody: { values: [maxRetryRow(input)] },
+  });
+  if (result.data.updates?.updatedRows !== 1) throw new Error("Google Sheets no confirmó la fila en REINTENTOS_MAX");
+  return result.data.updates.updatedRange || "fila agregada";
 }
 
 export async function appendPhotoWarning(config: SheetConfig, input: Parameters<typeof photoWarningRow>[0]): Promise<string> {

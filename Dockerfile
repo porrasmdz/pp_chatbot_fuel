@@ -2,6 +2,7 @@ FROM node:22-bookworm-slim AS build
 
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY scripts/patch-baileys-offline.js ./scripts/patch-baileys-offline.js
 RUN npm ci
 COPY tsconfig.json ./
 COPY src ./src
@@ -13,6 +14,7 @@ ENV NODE_ENV=production APP_DATA_DIR=/data
 LABEL org.opencontainers.image.source="https://github.com/porrasmdz/pp_chatbot_fuel"
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY scripts/patch-baileys-offline.js ./scripts/patch-baileys-offline.js
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY scripts/real_tests/probar-alertas.js ./scripts/real_tests/probar-alertas.js
